@@ -156,6 +156,37 @@ class PagesPublicationTests(unittest.TestCase):
         self.assertEqual((output / "latest/1400.json").read_bytes(), previous14)
         p.local_snapshot(output, now=next_day)
 
+    def test_refresh_rejects_stale_slot_and_updates_other_slot(self):
+        prior = self.initial_site()
+        old = self.package(now=self.now - timedelta(minutes=1))
+        later = self.now + timedelta(minutes=5)
+        new = self.package(now=later, slot="1400")
+        day = self.now.date().isoformat()
+        output = self.root / "refresh"
+        result = build_pages([old, new], output, previous_dir=prior, now=later,
+                             refresh_targets={old: (day, "0900"), new: (day, "1400")})
+        self.assertEqual(result["updated_slots"], ["1400"])
+        self.assertEqual(set(result["rejected_slots"]), {"0900"})
+        self.assertEqual((output / "latest/0900.json").read_bytes(), (prior / "latest/0900.json").read_bytes())
+        with self.assertRaises(p.common.InvalidPackage):
+            build_pages([old], output, previous_dir=prior, now=later, refresh_targets={old: (day, "1400")})
+
+    def test_deadline_readback_validates_only_the_requested_release_and_the_viewer(self):
+        public = self.initial_site()
+        for slot in p.SLOTS:
+            other = next(value for value in p.SLOTS if value != slot)
+            def corrupt(path, body, calls):
+                return b"invalid" if path.endswith(".pdf") and ("/" + other + "/") in path else body
+            reader = self.reader(public, corrupt)
+            result = p.verify_published("https://example.test", slot=slot, reader=reader, now=self.now)
+            self.assertEqual(set(result["slots"]), {slot})
+            self.assertEqual(result["deadline_met"], {slot: True})
+            self.assertNotIn(f"latest/{other}.json", [path for path, _ in reader.calls])
+            with self.assertRaises(p.common.InvalidPackage):
+                p.verify_published("https://example.test", slot=other, reader=reader, now=self.now)
+            with self.assertRaises(p.common.InvalidPackage):
+                p.verify_published("https://example.test", public, slot=slot, reader=reader, now=self.now)
+
     def test_invalid_new_weather_preserves_existing_candidate_exactly(self):
         previous = self.initial_site()
         state = self.state(previous)

@@ -1,0 +1,39 @@
+name: weather-deadline
+run-name: weather-deadline/${{ github.event.schedule }}
+
+on:
+  schedule:
+    # JST 05:00 for 09:00 and JST 10:00 for 14:00.
+    - cron: '0 20 * * *'
+    - cron: '0 1 * * *'
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: weather-deadline-${{ github.event.schedule }}
+  cancel-in-progress: false
+  queue: max
+
+jobs:
+  delivery:
+    if: github.ref == 'refs/heads/main' && vars.WEATHER_AUTOMATION_ENABLED == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Check public delivery by the deadline
+        env:
+          DEADLINE_SCHEDULE: ${{ github.event.schedule }}
+          CLOUDFLARE_PAGES_PROJECT: ${{ vars.CLOUDFLARE_PAGES_PROJECT }}
+          WEATHER_ORIGIN: ${{ vars.WEATHER_ORIGIN }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          export WEATHER_ORIGIN="${WEATHER_ORIGIN:-https://${CLOUDFLARE_PAGES_PROJECT:?}.pages.dev}"
+          python -m production.delivery_deadline

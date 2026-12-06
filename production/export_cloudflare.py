@@ -25,14 +25,14 @@ FIXED = [
     "analysis/pseudo_sectors/fonts/LICENSE.txt",
     "production/weather_pipeline.py", "production/weather_fetch.py", "production/render_daily.py",
     "production/publication.py", "production/pages_publication.py", "production/build_pages.py",
-    "production/actions_job.py", "production/export_cloudflare.py",
+    "production/actions_job.py", "production/delivery_deadline.py", "production/export_cloudflare.py",
     "production/test_weather_pipeline.py", "production/test_actions_job.py",
     "production/test_pages_publication.py", "production/requirements-weather.txt",
     "production/requirements-renderer.txt", "production/README.md", "production/WEATHER_PIPELINE.md",
     "production/renderer_README.md", "production/infra_reuse_notes.md", "production/deployment.json",
     "production/vendor/jma_gpv_weather-0.6.0-py3-none-any.whl",
     "output/kyushu_weather_sector_requirements.md",
-    ".github/workflows/weather-daily.yml", ".github/workflows/verify.yml",
+    ".github/workflows/weather-daily.yml", ".github/workflows/weather-deadline.yml", ".github/workflows/verify.yml",
 ]
 WORKER = ["worker.mjs", "worker.test.mjs", "wrangler.jsonc", "package.json", "package-lock.json", "README.md"]
 

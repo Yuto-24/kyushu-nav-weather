@@ -31,6 +31,10 @@ WORKER_TICKS = {
 REPOSITORY = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+\Z")
 
 
+# Reserved child exit status for exhaustion of coherent weather sources.
+WEATHER_UNAVAILABLE = 75
+
+
 class JobError(ValueError):
     """A bounded, user-readable failure without provider credentials."""
 
@@ -283,12 +287,16 @@ def prepare(args) -> dict:
 
 
 def generate(args) -> dict:
-    from production.weather_pipeline import generate_forecast
+    from production.weather_pipeline import WeatherUnavailable, generate_forecast
     from production.render_daily import render_daily
     directory = args.directory.resolve()
     directory.mkdir(parents=True, exist_ok=True)
-    forecast = generate_forecast(day=args.date, hour=SLOTS[args.slot],
-                                 as_of=datetime.now(JST), cache=directory / "cache", budget_seconds=230)
+    try:
+        forecast = generate_forecast(day=args.date, hour=SLOTS[args.slot],
+                                     as_of=datetime.now(JST), cache=directory / "cache", budget_seconds=230)
+    except WeatherUnavailable as exc:
+        print(str(exc), file=sys.stderr)
+        raise SystemExit(WEATHER_UNAVAILABLE) from None
     weather = directory / "weather.json"
     write_json(weather, {"schema": "pseudo-kyushu-paper-forecast-1",
                          "primary_sector_count": 10, "forecasts": [forecast]})
@@ -298,7 +306,7 @@ def generate(args) -> dict:
 
 
 def build_candidate(args) -> dict:
-    from production.pages_publication import restore_previous
+    from production.pages_publication import restore_previous, verify_published
     from production.build_pages import build_pages
     plan = read_plan(args.plan)
     if plan.skip_reason:
@@ -318,33 +326,69 @@ def build_candidate(args) -> dict:
             restore_previous(args.origin, previous)
             status = json.loads((previous / "status.json").read_text())
             if worker_ready(status, plan, datetime.now(JST)):
-                result = {"status": "already_current", "changed": False, "published": False}
+                proof = verify_published(args.origin)
+                if proof["deployment_id"] != status["deployment_id"]:
+                    raise JobError("Public files changed during the readiness check")
+                read_plan(args.plan)
+                result = {"status": "already_current", "changed": False, "published": False,
+                          "target_date": plan.target_date, "public_readback": proof}
             else:
-                manifests = []
-                for slot in plan.slots:
-                    if datetime.now(JST).date().isoformat() != plan.target_date:
-                        raise JobError("Generation crossed into the next JST day")
-                    work = directory / slot
-                    command = [sys.executable, "-m", "production.actions_job", "generate",
-                               "--date", plan.target_date, "--slot", slot, "--directory", str(work)]
-                    try:
-                        subprocess.run(command, cwd=ROOT, check=True, timeout=320,
-                                       env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"})
-                    except subprocess.TimeoutExpired:
-                        raise JobError("Acquisition/rendering exceeded its time budget") from None
-                    except subprocess.CalledProcessError:
-                        raise JobError("Acquisition or rendering failed; published files are unchanged") from None
-                    manifests.append(work / "rendered/manifest.json")
-                if datetime.now(JST).date().isoformat() != plan.target_date:
-                    raise JobError("Candidate date expired before publication")
-                built = build_pages(manifests, args.output, previous_dir=previous,
-                                    automatic_updates_enabled=args.automatic_updates)
-                result = {"status": "candidate_ready", "changed": True, "published": False,
-                          "target_date": plan.target_date, "slots": plan.slots,
-                          "previous_deployment_id": status.get("deployment_id"), "build": built}
+                result = refresh_editions(args, plan, directory, previous, status)
     write_json(args.report, result)
     output_values(args.github_output, {"changed": str(result["changed"]).lower()})
     return result
+
+
+def refresh_editions(args, plan, directory, previous, status) -> dict:
+    from production.build_pages import build_pages
+    from production.pages_publication import verify_published
+
+    targets, rejected = {}, {}
+    for slot in plan.slots:
+        read_plan(args.plan)
+        work = directory / slot
+        command = [sys.executable, "-m", "production.actions_job", "generate",
+                   "--date", plan.target_date, "--slot", slot, "--directory", str(work)]
+        try:
+            child = subprocess.run(command, cwd=ROOT, timeout=320,
+                                   env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"})
+        except subprocess.TimeoutExpired:
+            raise JobError("Acquisition/rendering exceeded its time budget") from None
+        if child.returncode == WEATHER_UNAVAILABLE:
+            rejected[slot] = "weather_unavailable"
+        elif child.returncode:
+            raise JobError(f"Generation failed for {slot} (exit {child.returncode})")
+        else:
+            targets[work / "rendered/manifest.json"] = (plan.target_date, slot)
+
+    read_plan(args.plan)
+    built = None
+    if targets:
+        built = build_pages(targets, args.output, previous_dir=previous,
+                            automatic_updates_enabled=args.automatic_updates, refresh_targets=targets)
+        rejected.update(built["rejected_slots"])
+
+    retained, pending = {}, {}
+    if rejected:
+        # The initial restore may be several minutes old. Read the live site again.
+        proof = verify_published(args.origin)
+        read_plan(args.plan)
+        for slot, reason in rejected.items():
+            entry = proof["slots"][slot]
+            if entry and entry["valid_date"] == plan.target_date:
+                retained[slot] = reason
+            elif reason == "weather_unavailable" and plan.trigger in ("schedule", "worker"):
+                pending[slot] = reason
+            else:
+                raise JobError(f"No verified public {slot} edition for {plan.target_date}: {reason}")
+        if proof["deployment_id"] != status["deployment_id"]:
+            raise JobError("Public files changed during refresh; rebuild before deploying")
+
+    changed = bool(built and built["updated_slots"])
+    return {"status": "candidate_ready" if changed else ("awaiting_delivery" if pending else "published_retained"),
+            "changed": changed, "published": False, "target_date": plan.target_date, "slots": plan.slots,
+            "retained": retained, "pending": pending, "previous_deployment_id": status["deployment_id"],
+            "build": built, **({"public_readback": proof} if rejected else {})}
 
 
 def predeploy(args) -> dict:

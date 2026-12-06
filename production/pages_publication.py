@@ -505,7 +505,7 @@ class HTTPReader:
 
 def snapshot_from_reader(reader: Callable[[str, int], bytes], *, now: datetime | None = None,
                          expected_status: bytes | None = None, frontend_paths: tuple[str, ...] = (),
-                         allow_analytics: bool = False) -> Snapshot:
+                         allow_analytics: bool = False, slots: tuple[str, ...] = SLOTS) -> Snapshot:
     now = now or common.utc_now()
     total, calls = 0, 0
 
@@ -538,7 +538,7 @@ def snapshot_from_reader(reader: Callable[[str, int], bytes], *, now: datetime |
             check_frontend(path, body, hashes[path], allow_analytics=allow_analytics)
             files[path] = body
     with tempfile.TemporaryDirectory(prefix="kyushu-pages-verify-") as temporary:
-        for slot in SLOTS:
+        for slot in slots:
             summary = status["slots"][slot]
             if summary is None:
                 continue
@@ -667,12 +667,15 @@ def restore_previous(origin: str, destination: Path, *, allow_empty: bool = Fals
 
 
 def verify_published(origin: str, expected_dir: Path | None = None, *, reader: Callable | None = None,
-                     now: datetime | None = None, wait_seconds: int = 0) -> dict:
+                     now: datetime | None = None, wait_seconds: int = 0, slot: str | None = None) -> dict:
     """Read a complete weather/viewer snapshot with bounded post-upload retries."""
     origin = origin_url(origin)
     require(type(wait_seconds) is int and 0 <= wait_seconds <= 120,
             "Deployment wait must be an integer from 0 to 120 seconds")
     require(not wait_seconds or expected_dir is not None, "Deployment wait requires an expected directory")
+    require(slot is None or (slot in SLOTS and expected_dir is None),
+            "A candidate deployment must be verified in full")
+    slots = SLOTS if slot is None else (slot,)
     expected = None
     if expected_dir is not None:
         local = local_snapshot(expected_dir, now=now, include_frontend=True)
@@ -701,7 +704,7 @@ def verify_published(origin: str, expected_dir: Path | None = None, *, reader: C
         attempts += 1
         try:
             snapshot = snapshot_from_reader(read, now=now, expected_status=expected,
-                                            frontend_paths=PUBLIC_FRONTEND, allow_analytics=True)
+                                            frontend_paths=PUBLIC_FRONTEND, allow_analytics=True, slots=slots)
             break
         except (PublicationChanged, TransientReadError, MissingRemote) as exc:
             remaining = min(retry_deadline, deadline) - monotonic()
@@ -717,7 +720,7 @@ def verify_published(origin: str, expected_dir: Path | None = None, *, reader: C
         raise VerificationTimeout("Publication readback exceeded its 300-second budget")
     verified_at = common.timestamp(now or common.utc_now()).astimezone(JST)
     return {"verified": True, "origin": origin, "deployment_id": snapshot.status["deployment_id"],
-            "slots": snapshot.status["slots"], "files_verified": len(snapshot.files),
+            "slots": {key: snapshot.status["slots"][key] for key in slots}, "files_verified": len(snapshot.files),
             "bytes_verified": sum(map(len, snapshot.files.values())),
             "attempts": attempts, "requests": requests,
             "frontend_verified": list(PUBLIC_FRONTEND),

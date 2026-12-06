@@ -124,16 +124,20 @@ jobs:
           origin="${WEATHER_ORIGIN:-https://${CLOUDFLARE_PAGES_PROJECT}.pages.dev}"
           python -m production.build_pages verify --origin "$origin" --expected-dir "$RUNNER_TEMP/weather-site" --wait-seconds 90 | tee "$RUNNER_TEMP/weather-verification.json"
       - name: Record outcome
+        id: outcome
         if: always()
         shell: bash
         run: |
           python - <<'PY'
           import json, os
           from pathlib import Path
+          from production.actions_job import output_values
+          from production.delivery_deadline import receipts
           root = Path(os.environ['RUNNER_TEMP'])
           result_path = root / 'weather-result.json'
           result = json.loads(result_path.read_text()) if result_path.exists() else {'published': False}
           verification = root / 'weather-verification.json'
+          proof = result.get('public_readback', {})
           if verification.exists():
               try:
                   proof = json.loads(verification.read_text())
@@ -142,6 +146,26 @@ jobs:
               if proof.get('verified') is True:
                   result['published'] = True
                   result['publication'] = proof
+          if proof.get('verified') and result.get('target_date'):
+              (root / 'public-readback.json').write_text(json.dumps(proof))
+              output_values(os.environ['GITHUB_OUTPUT'], {
+                  'receipt_' + slot: name for slot, name in receipts(proof, result['target_date']).items()})
           with Path(os.environ['GITHUB_STEP_SUMMARY']).open('a') as output:
               output.write('```json\n' + json.dumps(result, ensure_ascii=False, indent=2) + '\n```\n')
           PY
+      - uses: actions/upload-artifact@v4
+        if: steps.outcome.outputs.receipt_0900 != ''
+        with:
+          name: ${{ steps.outcome.outputs.receipt_0900 }}
+          path: ${{ runner.temp }}/public-readback.json
+          if-no-files-found: error
+          retention-days: 2
+          overwrite: true
+      - uses: actions/upload-artifact@v4
+        if: steps.outcome.outputs.receipt_1400 != ''
+        with:
+          name: ${{ steps.outcome.outputs.receipt_1400 }}
+          path: ${{ runner.temp }}/public-readback.json
+          if-no-files-found: error
+          retention-days: 2
+          overwrite: true
