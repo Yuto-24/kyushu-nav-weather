@@ -34,8 +34,8 @@
     },
     {
       "path": ".github/workflows/weather-deadline.yml",
-      "bytes": 1008,
-      "sha256": "48a21cab6cf617ae1acb139767cc1f7ede23936b0d477197b064c4beb6e8c706"
+      "bytes": 1194,
+      "sha256": "84134444a35d575239148ba6d851927c0c7f5ced5b36197ceb38e65972693aa7"
     },
     {
       "path": ".gitignore",

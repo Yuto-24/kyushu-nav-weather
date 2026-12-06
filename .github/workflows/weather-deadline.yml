@@ -31,6 +31,9 @@ jobs:
       - name: Check public delivery by the deadline
         env:
           DEADLINE_SCHEDULE: ${{ github.event.schedule }}
+          CLOUDFLARE_PAGES_PROJECT: ${{ vars.CLOUDFLARE_PAGES_PROJECT }}
           WEATHER_ORIGIN: ${{ vars.WEATHER_ORIGIN }}
           GITHUB_TOKEN: ${{ github.token }}
-        run: python -m production.delivery_deadline
+        run: |
+          export WEATHER_ORIGIN="${WEATHER_ORIGIN:-https://${CLOUDFLARE_PAGES_PROJECT:?}.pages.dev}"
+          python -m production.delivery_deadline
