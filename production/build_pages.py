@@ -75,7 +75,8 @@ def _frontend(pointers: dict, *, automatic_updates_enabled: bool) -> dict[str, b
 def build_pages(manifest_paths, output_dir: Path, *, previous_dir: Path | None = None,
                 previous_origin: str | None = None, bootstrap_manifest: Path | None = None,
                 automatic_updates_enabled: bool = True, now: datetime | None = None,
-                allow_empty_origin: bool = False, initialize_empty: bool = False) -> dict:
+                allow_empty_origin: bool = False, initialize_empty: bool = False,
+                refresh_targets: dict[Path, tuple[str, str]] | None = None) -> dict:
     """Assemble both slots and immutable assets; commit only after complete QA.
 
     Missing/failed generation is represented by omitting that slot's manifest.
@@ -106,6 +107,7 @@ def build_pages(manifest_paths, output_dir: Path, *, previous_dir: Path | None =
         files = {key: value for key, value in snapshot.files.items() if key != "status.json"} if snapshot else {}
         original_slots = set(pointers)
         updated, seeded = [], []
+        rejected = {}
         packages_dir = work / "packages"
         packages_dir.mkdir()
         if bootstrap_manifest:
@@ -121,7 +123,17 @@ def build_pages(manifest_paths, output_dir: Path, *, previous_dir: Path | None =
             for manifest, directory in pages.renderer_packages(manifest_path, packages_dir):
                 pointer, release_files = pages.make_release(manifest, directory, now=now)
                 slot = pointer["slot"]
-                pages.replacement_allowed(pointers.get(slot), pointer)
+                prior = pointers.get(slot)
+                if refresh_targets is not None:
+                    pages.require((pointer["valid_date"], slot) == refresh_targets[manifest_path],
+                                  "Generated edition differs from the requested date or slot")
+                try:
+                    pages.replacement_allowed(prior, pointer)
+                except pages.common.StalePublication as exc:
+                    if refresh_targets is None or not prior or prior["valid_date"] != pointer["valid_date"]:
+                        raise
+                    rejected[slot] = str(exc)
+                    continue
                 pointers[slot] = pointer
                 files.update(release_files)
                 updated.append(slot)
@@ -145,7 +157,7 @@ def build_pages(manifest_paths, output_dir: Path, *, previous_dir: Path | None =
         pages.commit_directory(staging, output_dir)
     return {"directory": str(output_dir), "deployment_id": status["deployment_id"],
             "slots": status["slots"], "updated_slots": sorted(set(updated)), "seeded_slots": sorted(seeded),
-            "retained_slots": sorted(original_slots - set(updated)),
+            "retained_slots": sorted(original_slots - set(updated)), "rejected_slots": rejected,
             "automatic_updates_enabled": bool(automatic_updates_enabled),
             "files": len(files), "bytes": sum(map(len, files.values()))}
 

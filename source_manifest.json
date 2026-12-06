@@ -29,8 +29,13 @@
     },
     {
       "path": ".github/workflows/weather-daily.yml",
-      "bytes": 6537,
-      "sha256": "cffced486570aa181f986458ea54fa6962ff93f7cc1b043ca2fa6390c57b026a"
+      "bytes": 7660,
+      "sha256": "4b2290f2d1e9f5e89e27ce6bdfda8560a65f038a4fa2d3ff9a575993fce6957c"
+    },
+    {
+      "path": ".github/workflows/weather-deadline.yml",
+      "bytes": 1008,
+      "sha256": "48a21cab6cf617ae1acb139767cc1f7ede23936b0d477197b064c4beb6e8c706"
     },
     {
       "path": ".gitignore",
@@ -49,8 +54,8 @@
     },
     {
       "path": "README.md",
-      "bytes": 8939,
-      "sha256": "134b8533fb1915d157ff9513c68eff1c03db9a0a643f70ffc438e9a7feb0bbaf"
+      "bytes": 9088,
+      "sha256": "cf659f23b9c731a904d5cb0183ae600413b967280fc1a724f19333bd008d505f"
     },
     {
       "path": "analysis/geographic_revision/build_geographic_sheet.py",
@@ -114,8 +119,8 @@
     },
     {
       "path": "docs/knowledge/INDEX.md",
-      "bytes": 1211,
-      "sha256": "dbd4072dc07cbee6641f99f57fa0d08673a24b1c3a41bbafc3a8cb70e36d2964"
+      "bytes": 1433,
+      "sha256": "29ae5324a8a1a5d8dce53a973d7343877cce2d82ee96519f7c6fd6d3d316d278"
     },
     {
       "path": "docs/knowledge/README.md",
@@ -139,8 +144,8 @@
     },
     {
       "path": "docs/testing.md",
-      "bytes": 2076,
-      "sha256": "5837b260b96a3b487779cace22f1ab794a14343e409f23b8c0e36d4cce56bfc7"
+      "bytes": 2091,
+      "sha256": "d17c4430737c9bde850214d829975435797a91184d9fab651d61ade3ed4c31ad"
     },
     {
       "path": "docs/ui_copy_review.md",
@@ -164,8 +169,8 @@
     },
     {
       "path": "production/README.md",
-      "bytes": 14229,
-      "sha256": "db2ee18990fc2c78b7d016737df4ac5e55029573fadac21a6123d6fb855d149b"
+      "bytes": 16013,
+      "sha256": "2b06cb3b71a88358d20c2e9a81341568ebd4a307a5980f1753ac41c9c85c17f9"
     },
     {
       "path": "production/WEATHER_PIPELINE.md",
@@ -174,13 +179,18 @@
     },
     {
       "path": "production/actions_job.py",
-      "bytes": 20143,
-      "sha256": "85d027a69e030a13fba1701c1f14bcc2e0718c28ed27d754998279aa43992807"
+      "bytes": 21824,
+      "sha256": "5fe210f9dd7bc1af4096ce3e794455452ca535e7dfb2d52fc9be7a14122a7375"
     },
     {
       "path": "production/build_pages.py",
-      "bytes": 10493,
-      "sha256": "444eb5b2324c7e943ca91ce38d6e9c1b7477b62b3b74cd0c250a6ede18542f3c"
+      "bytes": 11191,
+      "sha256": "78b9a540690d1a8d1a94235bfc5f3aafc91fc7dc5575f8174f69c96914b5a1fb"
+    },
+    {
+      "path": "production/delivery_deadline.py",
+      "bytes": 4771,
+      "sha256": "f007c15eaed38f61044581ad0f9733dece97496064a3e754dadc104eb59845f4"
     },
     {
       "path": "production/deployment.json",
@@ -189,8 +199,8 @@
     },
     {
       "path": "production/export_cloudflare.py",
-      "bytes": 4340,
-      "sha256": "8ff2dd0a7a09e2f97512659db0f5688459c2fea8e27a872b4032bde9c5f109a0"
+      "bytes": 4417,
+      "sha256": "b3409415fe94c660469de677cbb5a0f9f9b907a17fecf9a0fc62864f711018c5"
     },
     {
       "path": "production/infra_reuse_notes.md",
@@ -199,8 +209,8 @@
     },
     {
       "path": "production/pages_publication.py",
-      "bytes": 39641,
-      "sha256": "1c3c0f72acbe7cf03c75647e9ce3301352582e8cde15b9835cb2db8b9d46b1ac"
+      "bytes": 39920,
+      "sha256": "6ce0f69b019824676e125cc4247e06e75dceb20a152f0131ee974cf84b1dd2ee"
     },
     {
       "path": "production/publication.py",
@@ -229,13 +239,13 @@
     },
     {
       "path": "production/test_actions_job.py",
-      "bytes": 13995,
-      "sha256": "be10be8c27e5607dc8fcade1ca9f3f809cac0d00a63fadf7051180b99c86faaa"
+      "bytes": 19803,
+      "sha256": "d06b5e8d3f06b461b33b178a1a7db223a667b854870656bc199e0627cd0a0eeb"
     },
     {
       "path": "production/test_pages_publication.py",
-      "bytes": 36905,
-      "sha256": "1f1915dc0a3ba858216fcd375f5324b91fd4999f2970d366cc96f637f1c1ec3e"
+      "bytes": 38896,
+      "sha256": "657c5e4dbb4c3c52b3cd9e4d1d5cb2327c69351d025a9d323fe288994727b21c"
     },
     {
       "path": "production/test_weather_pipeline.py",

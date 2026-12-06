@@ -6,7 +6,7 @@
 | 変更対象 | 検証 |
 | --- | --- |
 | 気象取得・鉛直/時間補間・集計・性能値 | `python -m unittest discover -s production -p test_weather_pipeline.py -v` |
-| Actionsの日付・起動・公開処理 | `python -m unittest -v production.test_actions_job production.test_pages_publication` |
+| Actionsの日付・起動・公開処理・締切判定 | `python -m unittest -v production.test_actions_job production.test_pages_publication` |
 | 補完Worker | `node --test services/weather-trigger/worker.test.mjs`、`node --check services/weather-trigger/worker.mjs` |
 | 閲覧ページのJavaScript | `node --check production/web/app.js` と影響する表示・操作の確認 |
 | 文書・開発規則・テンプレート | 相対リンク、参照先、現行実装との整合確認 |

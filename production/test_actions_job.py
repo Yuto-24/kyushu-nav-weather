@@ -221,5 +221,101 @@ class ActionsJobTests(unittest.TestCase):
                 self.assertEqual(bool(result["skip_reason"]), skipped)
 
 
+class RefreshOutcomeTests(unittest.TestCase):
+    def test_acquisition_failure_rechecks_current_edition_and_render_failure_propagates(self):
+        day = "2026-11-22"
+        plan = SimpleNamespace(slots=["0900"], target_date=day, trigger="schedule")
+        args = SimpleNamespace(plan=Path("plan"), origin="https://example.test")
+        status = {"deployment_id": "base"}
+        proof = {**status, "slots": {"1400": {"valid_date": day}}}
+        with patch.object(job, "read_plan", return_value=plan), patch.object(job.subprocess, "run") as run, \
+                patch("production.pages_publication.verify_published", return_value=proof) as verify:
+            def refresh():
+                return job.refresh_editions(args, plan, Path("work"), Path("previous"), status)
+            run.return_value.returncode = job.WEATHER_UNAVAILABLE
+            for current in (None, {"valid_date": "2026-11-21"}, {"valid_date": day}):
+                proof["slots"]["0900"] = current
+                result = refresh()
+                self.assertFalse(result["changed"])
+                self.assertEqual(result["status"], "published_retained" if current and
+                                 current["valid_date"] == day else "awaiting_delivery")
+            self.assertEqual(verify.call_count, 3)
+            verify.side_effect = OSError("public read failed")
+            with self.assertRaises(OSError):
+                refresh()
+            run.return_value.returncode = 1
+            with self.assertRaisesRegex(JobError, "Generation failed"):
+                refresh()
+
+    def test_generate_reserves_exit_status_for_source_exhaustion(self):
+        from production.weather_fetch import WeatherUnavailable
+        with tempfile.TemporaryDirectory() as temp, \
+                patch("production.weather_pipeline.generate_forecast", side_effect=WeatherUnavailable([])), \
+                patch("production.render_daily.render_daily") as render:
+            with self.assertRaises(SystemExit) as error:
+                job.generate(SimpleNamespace(directory=Path(temp), date="2026-11-22", slot="0900"))
+            self.assertEqual(error.exception.code, job.WEATHER_UNAVAILABLE)
+            render.assert_not_called()
+
+
+class DeadlineTests(unittest.TestCase):
+    def setUp(self):
+        from production import delivery_deadline
+        self.d = delivery_deadline
+        self.origin = "https://example.test"
+        self.day = "2026-11-22"
+
+    def test_delayed_check_needs_both_live_edition_and_on_time_evidence(self):
+        for schedule, (slot, hour) in self.d.SCHEDULES.items():
+            now = instant(f"{self.day}T{hour:02}:09:00+09:00")
+            current = {"id": 7, "event": "schedule", "head_branch": "main",
+                       "created_at": now.isoformat(), "display_title": f"weather-deadline/{schedule}"}
+            runs = {"total_count": 1, "workflow_runs": [current]}
+            jobs = {"total_count": 1, "jobs": [{"steps": []}]}
+            source = {"id": 5, "head_branch": "main", "head_repository_id": 1, "repository_id": 1}
+            artifact = {"expired": False, "name": self.d.receipt_name(self.origin, self.day, slot),
+                        "workflow_run": source}
+            artifacts = {"total_count": 1, "artifacts": [artifact]}
+            producer = {"path": ".github/workflows/weather-daily.yml", "event": "schedule", "head_branch": "main"}
+            def get(path):
+                if path == "actions/runs/7":
+                    return current
+                if path.startswith("actions/workflows/weather-deadline.yml/runs?"):
+                    self.assertIn("created", parse_qs(urlsplit(path).query))
+                    return runs
+                if path == "actions/runs/7/jobs?filter=all&per_page=100":
+                    return jobs
+                if path.startswith("actions/artifacts?"):
+                    self.assertEqual(parse_qs(urlsplit(path).query)["name"], [artifact["name"]])
+                    return artifacts
+                self.assertEqual(path, "actions/runs/5")
+                return producer
+            def assess():
+                return self.d.assess(schedule, 7, self.origin, get, now=now)
+            proof = {"verified": True, "origin": self.origin, "slots": {slot: {"valid_date": self.day}},
+                     "deadline_met": {slot: False}, "verified_publication_at_jst": now.isoformat()}
+            with patch.object(self.d, "verify_published", return_value=proof) as read:
+                self.assertEqual(assess()["status"], "delivered_by_deadline")
+                read.assert_called_once_with(self.origin, slot=slot)
+                self.assertEqual(self.d.receipts(proof, self.day), {})
+                proof["deadline_met"][slot] = True
+                self.assertEqual(self.d.receipts(proof, self.day), {slot: artifact["name"]})
+                proof["deadline_met"][slot] = False
+                for invalid in ({"path": "other.yml"}, {"event": "pull_request"}):
+                    with patch.dict(producer, invalid), self.assertRaisesRegex(JobError, "unconfirmed"):
+                        assess()
+                artifacts.update(total_count=0, artifacts=[])
+                with self.assertRaisesRegex(JobError, "unconfirmed"):
+                    assess()
+                for entry in (None, {"valid_date": "2026-11-21"}):
+                    proof["slots"][slot] = entry
+                    with self.assertRaisesRegex(JobError, "No public edition"):
+                        assess()
+                read.side_effect = OSError("damaged or unreadable")
+                with self.assertRaises(OSError):
+                    assess()
+                jobs["jobs"][0]["steps"] = [{"name": self.d.ALERT_STEP, "conclusion": "failure"}]
+                self.assertEqual(assess()["status"], "already_notified")
+
 if __name__ == "__main__":
     unittest.main()
