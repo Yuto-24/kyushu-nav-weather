@@ -35,6 +35,10 @@ on:
         description: 'Publish the verified candidate to the dedicated Cloudflare Pages project'
         type: boolean
         default: false
+      force_republish:
+        description: 'Republish identical forecast inputs (manual refresh only, requires Publish)'
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -126,6 +130,8 @@ jobs:
       - name: Record outcome
         id: outcome
         if: always()
+        env:
+          JOB_STATUS: ${{ job.status }}
         shell: bash
         run: |
           python - <<'PY'
@@ -150,6 +156,25 @@ jobs:
               (root / 'public-readback.json').write_text(json.dumps(proof))
               output_values(os.environ['GITHUB_OUTPUT'], {
                   'receipt_' + slot: name for slot, name in receipts(proof, result['target_date']).items()})
+          plan_path = root / 'weather-plan.json'
+          if plan_path.exists():
+              plan = json.loads(plan_path.read_text())
+              build = result.get('build') or {}
+              outcomes = {}
+              for slot in plan['slots'] if plan['operation'] == 'refresh' else []:
+                  if slot in build.get('duplicate_slots', []):
+                      outcomes[slot] = 'duplicate_forecast'
+                  elif slot in result.get('retained', {}):
+                      outcomes[slot] = 'retained: ' + result['retained'][slot]
+                  elif slot in result.get('pending', {}):
+                      outcomes[slot] = 'awaiting_delivery: ' + result['pending'][slot]
+                  elif plan.get('skip_reason'):
+                      outcomes[slot] = plan['skip_reason']
+                  elif os.environ['JOB_STATUS'] != 'success':
+                      outcomes[slot] = 'failed'
+                  elif slot in build.get('updated_slots', []):
+                      outcomes[slot] = 'published' if result['published'] else 'preview'
+              result['edition_outcomes'] = outcomes
           with Path(os.environ['GITHUB_STEP_SUMMARY']).open('a') as output:
               output.write('```json\n' + json.dumps(result, ensure_ascii=False, indent=2) + '\n```\n')
           PY

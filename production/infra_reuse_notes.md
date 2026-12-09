@@ -1,5 +1,7 @@
 # Daily weather production: existing infrastructure findings
 
+For a dispatched refresh, the initial-time threshold alone cannot distinguish a corrected GRIB from the already published input. The Worker uses that threshold to decide whether to dispatch. Actions compares the accepted inputs for every refresh. See [Issue #11](https://github.com/Yuto-24/kyushu-nav-weather/issues/11) and the [publication procedure](README.md#完成版だけを公開する). This supersedes the Actions readiness check described below.
+
 ## Initial-time readiness and overlapping editions — 2026-11-24 JST
 
 Status: verified locally for [Issue #9: initial-time readiness and earlier recovery](https://github.com/Yuto-24/kyushu-nav-weather/issues/9); production rollout is not authorized by this implementation task. This supersedes the generation-time floors and Cron expressions in the dated records below. Current times and request contracts remain canonical in [the Worker guide](../services/weather-trigger/README.md).

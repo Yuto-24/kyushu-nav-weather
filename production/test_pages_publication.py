@@ -27,7 +27,7 @@ class PagesPublicationTests(unittest.TestCase):
         self.temp.cleanup()
 
     def package(self, *, slot="0900", model="MSM", now=None, initial=None, partial=False,
-                weather_generated=None, missing=False):
+                weather_generated=None, missing=False, source_hash="a" * 64, legacy=False):
         now = now or self.now
         self.serial += 1
         output = self.root / f"renderer-{self.serial}"
@@ -42,6 +42,11 @@ class PagesPublicationTests(unittest.TestCase):
                     "generated_time_jst": acquired.isoformat(),
                     "as_of_cutoff_utc": min(acquired, deadline).astimezone(p.UTC).isoformat(),
                     "source_acquisition_failures": 0, "source_missing_forecasts": 0}
+        valid = now.replace(hour=p.common.SLOTS[slot], minute=0, second=0, microsecond=0)
+        if not legacy:
+            metadata.update(target_valid_time_utc=valid.astimezone(p.UTC).isoformat(),
+                            source_valid_times_utc=[valid.astimezone(p.UTC).isoformat()],
+                            source_records=[{"sha256": "1" * 64}, {"sha256": source_hash}])
         groups = []
         for gid in "ABCDEFGHIJ":
             groups.append({"id": gid, "rows": [
@@ -158,9 +163,9 @@ class PagesPublicationTests(unittest.TestCase):
 
     def test_refresh_rejects_stale_slot_and_updates_other_slot(self):
         prior = self.initial_site()
-        old = self.package(now=self.now - timedelta(minutes=1))
+        old = self.package(now=self.now - timedelta(minutes=1), source_hash="b" * 64)
         later = self.now + timedelta(minutes=5)
-        new = self.package(now=later, slot="1400")
+        new = self.package(now=later, slot="1400", source_hash="c" * 64)
         day = self.now.date().isoformat()
         output = self.root / "refresh"
         result = build_pages([old, new], output, previous_dir=prior, now=later,
@@ -170,6 +175,44 @@ class PagesPublicationTests(unittest.TestCase):
         self.assertEqual((output / "latest/0900.json").read_bytes(), (prior / "latest/0900.json").read_bytes())
         with self.assertRaises(p.common.InvalidPackage):
             build_pages([old], output, previous_dir=prior, now=later, refresh_targets={old: (day, "1400")})
+
+    def test_identical_inputs_and_same_run_correction_in_one_refresh(self):
+        prior = self.initial_site()
+        later = self.now.replace(hour=11)
+        day = later.date().isoformat()
+        same = self.package(now=later)
+        corrected = self.package(now=later, slot="1400", source_hash="b" * 64)
+        output = self.root / "mixed"
+        targets = {same: (day, "0900"), corrected: (day, "1400")}
+        result = build_pages(targets, output, previous_dir=prior, now=later, refresh_targets=targets)
+        self.assertEqual(result["duplicate_slots"], ["0900"])
+        self.assertEqual(result["updated_slots"], ["1400"])
+        self.assertEqual((output / "latest/0900.json").read_bytes(), (prior / "latest/0900.json").read_bytes())
+        self.assertNotEqual((output / "latest/1400.json").read_bytes(), (prior / "latest/1400.json").read_bytes())
+
+    def test_recovery_without_prior_identity_and_forced_refresh_validation(self):
+        day = self.now.date().isoformat()
+        later = self.now + timedelta(minutes=30)
+        prior = self.root / "legacy"
+        build_pages([self.package(legacy=True)], prior, now=self.now, initialize_empty=True)
+        def refresh(slot, previous, output, *, force=False, **options):
+            path = self.package(slot=slot, now=later, **options)
+            return build_pages([path], output, previous_dir=previous, now=later,
+                               refresh_targets={path: (day, slot)}, force_republish=force)
+        site = self.root / "recovered"
+        self.assertEqual(refresh("0900", prior, site)["updated_slots"], ["0900"])
+        self.assertEqual(refresh("1400", site, site)["updated_slots"], ["1400"])
+        later += timedelta(minutes=10)
+        self.assertEqual(refresh("0900", site, site, force=True)["updated_slots"], ["0900"])
+        before = self.state(site)
+        for force in (False, True):
+            for options in ({"missing": True}, {"source_hash": ""}):
+                with self.subTest(force=force, options=options), self.assertRaises(p.common.InvalidPackage):
+                    refresh("0900", site, site, force=force, **options)
+                self.assertEqual(before, self.state(site))
+        older = refresh("0900", site, self.root / "stale", force=True, model="GSM")
+        self.assertIn("0900", older["rejected_slots"])
+        self.assertEqual(older["updated_slots"], [])
 
     def test_deadline_readback_validates_only_the_requested_release_and_the_viewer(self):
         public = self.initial_site()

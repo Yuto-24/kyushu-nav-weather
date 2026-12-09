@@ -414,7 +414,7 @@ print(json.dumps(admitted))
   assert.match(workflow, /group: weather-publication\s+cancel-in-progress: false\s+queue: max/);
 });
 
-test("Worker and Actions agree on initial-time targets, delayed stages and time contradictions", async () => {
+test("Worker checks initial-time targets, delayed stages and time contradictions", async () => {
   const cases = [
     ["0900", "00:15", "00:15", "00:00", "00:10", true],
     ["0900", "02:55", "03:14", "00:00", "03:10", true],
@@ -432,7 +432,6 @@ test("Worker and Actions agree on initial-time targets, delayed stages and time 
     ["0900", "03:15", "03:15", "03:00", "03:17", false],
     ["0900", "03:15", "03:15", "03:00", "02:59", false],
   ];
-  const evidence = [];
   for (const [slot, scheduled, now, initial, generated, ready] of cases) {
     const status = hint(sheet({ initial_time_jst: `2026-11-23T${initial}:00+09:00`,
       generated_at_jst: `2026-11-23T${generated}:00+09:00` }), slot);
@@ -443,23 +442,7 @@ test("Worker and Actions agree on initial-time targets, delayed stages and time 
       actual = resultsOf(result).find(r => r.slot === slot).status === "READY_MSM";
     } catch (error) { assert.match(error.message, /INVALID_STATUS_TIMES/); }
     assert.equal(actual, ready, JSON.stringify({ slot, scheduled, now, initial, generated }));
-    evidence.push({ slot, scheduled, now, status, ready });
   }
-  const python = execFileSync("python3", ["-c", `
-import json, sys
-from production.actions_job import resolve_plan, worker_ready, instant
-result = []
-for case in json.load(sys.stdin):
-    timestamp = "2026-11-23T" + case["now"] + ":00+09:00"
-    plan = resolve_plan("workflow_dispatch", {"inputs": {
-        "trigger": "worker", "target_date": "2026-11-23", "slot": case["slot"],
-        "request_id": "worker-20261123-" + case["slot"] + "-" + case["scheduled"].replace(":", ""),
-        "publish": True}}, created_at=timestamp, now=timestamp, run_id=1, ref="refs/heads/main")
-    result.append(worker_ready(case["status"], plan, instant(timestamp)))
-print(json.dumps(result))
-`], { cwd: new URL("../../", import.meta.url), input: JSON.stringify(evidence), encoding: "utf8",
-    env: { ...process.env, PYTHONDONTWRITEBYTECODE: "1" } });
-  assert.deepEqual(JSON.parse(python), evidence.map(item => item.ready));
 });
 
 test("06:15 evaluates each edition independently and shares all GETs", async () => {

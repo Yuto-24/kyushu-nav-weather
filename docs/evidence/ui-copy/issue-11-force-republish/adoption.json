@@ -1,0 +1,10 @@
+{
+  "items": [
+    {
+      "id": "force-republish",
+      "text": "Republish identical forecast inputs (manual refresh only, requires Publish)",
+      "response_quote": "Republish identical forecast inputs (manual refresh only, requires Publish)",
+      "reason": "既定OFFの操作の効果と、手動refreshおよび別途Publish指定が必要な点が伝わる。通常の検証は公開手順に明記した。"
+    }
+  ]
+}

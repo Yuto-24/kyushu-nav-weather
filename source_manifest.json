@@ -29,8 +29,8 @@
     },
     {
       "path": ".github/workflows/weather-daily.yml",
-      "bytes": 7660,
-      "sha256": "4b2290f2d1e9f5e89e27ce6bdfda8560a65f038a4fa2d3ff9a575993fce6957c"
+      "bytes": 9003,
+      "sha256": "87a11e07a5df6f429601d455c043a31fa822e53a480717fd375f34fe26033052"
     },
     {
       "path": ".github/workflows/weather-deadline.yml",
@@ -118,6 +118,36 @@
       "sha256": "bae8dcacdf7f6714a74fe014f5740330b1378eedbb1f7a434a56440856e88141"
     },
     {
+      "path": "docs/evidence/ui-copy/issue-11-force-republish/adoption.json",
+      "bytes": 431,
+      "sha256": "277e95e2516ed9eb4b117ec43611e32d58c009aec2423ca2fb31279c25348069"
+    },
+    {
+      "path": "docs/evidence/ui-copy/issue-11-force-republish/prompt.txt",
+      "bytes": 1163,
+      "sha256": "37f0fd32f21ceee04f6eb56f7c7c2b7277c7caf17438e2a7e83929187af39627"
+    },
+    {
+      "path": "docs/evidence/ui-copy/issue-11-force-republish/request.json",
+      "bytes": 971,
+      "sha256": "82ec5c422b5b89f366fceebd643b558d610d10de74152fdaba657f2ad0820a91"
+    },
+    {
+      "path": "docs/evidence/ui-copy/issue-11-force-republish/run.json",
+      "bytes": 875,
+      "sha256": "29b074fcec6e96ea2c6b58008a1a191121ed342bfbde73e2f04d868952b9e149"
+    },
+    {
+      "path": "docs/evidence/ui-copy/issue-11-force-republish/stderr.txt",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "path": "docs/evidence/ui-copy/issue-11-force-republish/stdout.json",
+      "bytes": 3096,
+      "sha256": "97c0822ab385a8c66047b9086f0a54e0ce273c0ce05f9046b3c317e6e1b68472"
+    },
+    {
       "path": "docs/knowledge/INDEX.md",
       "bytes": 1433,
       "sha256": "29ae5324a8a1a5d8dce53a973d7343877cce2d82ee96519f7c6fd6d3d316d278"
@@ -169,8 +199,8 @@
     },
     {
       "path": "production/README.md",
-      "bytes": 16013,
-      "sha256": "2b06cb3b71a88358d20c2e9a81341568ebd4a307a5980f1753ac41c9c85c17f9"
+      "bytes": 16830,
+      "sha256": "9621861539de3ac61678dd44ea71babaf5bb103077687dbc1de7932a2d2979a1"
     },
     {
       "path": "production/WEATHER_PIPELINE.md",
@@ -179,13 +209,13 @@
     },
     {
       "path": "production/actions_job.py",
-      "bytes": 21824,
-      "sha256": "5fe210f9dd7bc1af4096ce3e794455452ca535e7dfb2d52fc9be7a14122a7375"
+      "bytes": 21017,
+      "sha256": "78ba6fc46365956d24f073001d2484dda341260877b115a4738667a848e71503"
     },
     {
       "path": "production/build_pages.py",
-      "bytes": 11191,
-      "sha256": "78b9a540690d1a8d1a94235bfc5f3aafc91fc7dc5575f8174f69c96914b5a1fb"
+      "bytes": 11699,
+      "sha256": "5e0eb16ce1aeaa4f15e1e2e4ad3a4179800e67737b52095503e0e7ce69a61276"
     },
     {
       "path": "production/delivery_deadline.py",
@@ -204,13 +234,13 @@
     },
     {
       "path": "production/infra_reuse_notes.md",
-      "bytes": 49308,
-      "sha256": "eb1d4c1975703aefb3a78bf01ff0b9a207e104ac9766c9806c49f2f7d1470cb1"
+      "bytes": 49765,
+      "sha256": "3b1a94b1f4e6c0e0f91bf7c5a131c3b77d46b63abfbc5736aaf4fd0579023bec"
     },
     {
       "path": "production/pages_publication.py",
-      "bytes": 39920,
-      "sha256": "6ce0f69b019824676e125cc4247e06e75dceb20a152f0131ee974cf84b1dd2ee"
+      "bytes": 41177,
+      "sha256": "bb69fcc642e9688ad8009605bfcd1d010106fee2ac9bcaf17a361373657f71a8"
     },
     {
       "path": "production/publication.py",
@@ -239,13 +269,13 @@
     },
     {
       "path": "production/test_actions_job.py",
-      "bytes": 19803,
-      "sha256": "d06b5e8d3f06b461b33b178a1a7db223a667b854870656bc199e0627cd0a0eeb"
+      "bytes": 20703,
+      "sha256": "a44e29da869457a9ba677c198376e08aedf68142f9dc97873fa15d176af6f2ee"
     },
     {
       "path": "production/test_pages_publication.py",
-      "bytes": 38896,
-      "sha256": "657c5e4dbb4c3c52b3cd9e4d1d5cb2327c69351d025a9d323fe288994727b21c"
+      "bytes": 41742,
+      "sha256": "ce4737c4d1693dbbca4680b6e7339192bf8013009b53f44ae63102ff67fd08fd"
     },
     {
       "path": "production/test_weather_pipeline.py",
@@ -394,8 +424,8 @@
     },
     {
       "path": "services/weather-trigger/README.md",
-      "bytes": 17553,
-      "sha256": "aef145af3b88ba7ea43356b42ad06215812d1754688a9ac545727655ac0d286f"
+      "bytes": 17648,
+      "sha256": "91104c2a40b723be857622044bff4aa572604a17a6c152016fe0437384f6560e"
     },
     {
       "path": "services/weather-trigger/package-lock.json",
@@ -414,8 +444,8 @@
     },
     {
       "path": "services/weather-trigger/worker.test.mjs",
-      "bytes": 28250,
-      "sha256": "524f9af8ff46653edfe996f22e2e62bec21c32afe791479fe62239628759401d"
+      "bytes": 27242,
+      "sha256": "fed9ff12743105bd344b954b8db48dff589978d7b219f13ff96f7c6ac6144f77"
     },
     {
       "path": "services/weather-trigger/wrangler.jsonc",

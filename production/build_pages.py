@@ -76,7 +76,8 @@ def build_pages(manifest_paths, output_dir: Path, *, previous_dir: Path | None =
                 previous_origin: str | None = None, bootstrap_manifest: Path | None = None,
                 automatic_updates_enabled: bool = True, now: datetime | None = None,
                 allow_empty_origin: bool = False, initialize_empty: bool = False,
-                refresh_targets: dict[Path, tuple[str, str]] | None = None) -> dict:
+                refresh_targets: dict[Path, tuple[str, str]] | None = None,
+                force_republish: bool = False) -> dict:
     """Assemble both slots and immutable assets; commit only after complete QA.
 
     Missing/failed generation is represented by omitting that slot's manifest.
@@ -106,7 +107,7 @@ def build_pages(manifest_paths, output_dir: Path, *, previous_dir: Path | None =
         pointers = dict(snapshot.pointers) if snapshot else {}
         files = {key: value for key, value in snapshot.files.items() if key != "status.json"} if snapshot else {}
         original_slots = set(pointers)
-        updated, seeded = [], []
+        updated, seeded, duplicates = [], [], []
         rejected = {}
         packages_dir = work / "packages"
         packages_dir.mkdir()
@@ -127,6 +128,12 @@ def build_pages(manifest_paths, output_dir: Path, *, previous_dir: Path | None =
                 if refresh_targets is not None:
                     pages.require((pointer["valid_date"], slot) == refresh_targets[manifest_path],
                                   "Generated edition differs from the requested date or slot")
+                    identity = pages.forecast_identity(pointer, release_files)
+                    if (prior and prior["valid_date"] == pointer["valid_date"]
+                            and pages.forecast_identity(prior, files, allow_legacy=True) == identity
+                            and not force_republish):
+                        duplicates.append(slot)
+                        continue
                 try:
                     pages.replacement_allowed(prior, pointer)
                 except pages.common.StalePublication as exc:
@@ -158,6 +165,7 @@ def build_pages(manifest_paths, output_dir: Path, *, previous_dir: Path | None =
     return {"directory": str(output_dir), "deployment_id": status["deployment_id"],
             "slots": status["slots"], "updated_slots": sorted(set(updated)), "seeded_slots": sorted(seeded),
             "retained_slots": sorted(original_slots - set(updated)), "rejected_slots": rejected,
+            "duplicate_slots": sorted(duplicates),
             "automatic_updates_enabled": bool(automatic_updates_enabled),
             "files": len(files), "bytes": sum(map(len, files.values()))}
 

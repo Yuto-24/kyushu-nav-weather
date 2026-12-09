@@ -15,7 +15,7 @@ GitHub Actions の日次更新を補う、紙面専用の独立 Worker。公開�
 
 設定ファイルのWorker Cronは `15,35,55 0,1,15-23 * * *`（UTC）。1本の式でJST00:15〜10:55の33回に一致し、余分な発火はない。Cloudflare Freeのアカウント全体のCron Trigger上限5件のうち1件を使う。09:00版は06:30までの最終機会が06:15、14:00版は11:00までの最終機会が10:55となる。06:15には両版を判定するため、版ごとの確認は合計34回。マージ後もWorkerの再デプロイが必要で、現在の本番設定を変えた証拠とは区別する。
 
-当日の `complete` なMSMで、`initial_time_jst` が次の目標以上なら終了する。WorkerとActionsは、それぞれ判定する実時刻で段階を選ぶ。00:15の予定が03:15以降に届いた場合やActionsの待機中に段階が進んだ場合も、新しい目標を使う。
+当日の `complete` なMSMで、`initial_time_jst` が次の目標以上なら終了する。Workerは判定する実時刻で段階を選ぶ。00:15の予定が03:15以降に届いた場合も、新しい目標を使う。起動後のActionsは採用した気象入力を公開中の版と照合する（[公開手順](../../production/README.md#完成版だけを公開する)）。
 
 | 版 | 確認開始時の目標初期時刻 | 後半の目標初期時刻 |
 | --- | --- | --- |
@@ -131,7 +131,7 @@ GitHub Actions run [45098209634](https://github.com/Yuto-24/kyushu-nav-weather/a
 
 ## ローカル確認
 
-Node.js 22とPython 3.12（`python3`）を使う。WorkerテストからActionsの入力・初期時刻判定も照合する。
+Node.js 22とPython 3.12（`python3`）を使う。WorkerテストからActionsの要求ID・対象版の入力検証も照合する。
 
 ```sh
 npm ci

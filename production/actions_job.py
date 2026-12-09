@@ -76,6 +76,7 @@ class JobPlan:
     created_at_jst: str
     publish: bool
     skip_reason: str | None = None
+    force_republish: bool = False
 
 
 def resolve_plan(event_name: str, event: dict, *, created_at: str | datetime,
@@ -89,6 +90,7 @@ def resolve_plan(event_name: str, event: dict, *, created_at: str | datetime,
         raise JobError("A verified GitHub run ID is required")
     request_id = None
     operation = "refresh"
+    force_republish = False
     if event_name == "schedule":
         cron = event.get("schedule")
         if cron not in SCHEDULES:
@@ -120,6 +122,12 @@ def resolve_plan(event_name: str, event: dict, *, created_at: str | datetime,
         if raw_publish not in (True, False, "true", "false"):
             raise JobError("publish must be a boolean")
         publish = raw_publish in (True, "true")
+        raw_force = inputs.get("force_republish", "false")
+        if type(raw_force) not in (str, bool) or raw_force not in (True, False, "true", "false"):
+            raise JobError("force_republish must be a boolean")
+        force_republish = raw_force in (True, "true")
+        if force_republish and (trigger != "manual" or operation != "refresh"):
+            raise JobError("Only a manual refresh can force republication")
         request_id = inputs.get("request_id") or None
         if trigger == "worker":
             if operation != "refresh" or len(slots) != 1 or not publish:
@@ -142,7 +150,7 @@ def resolve_plan(event_name: str, event: dict, *, created_at: str | datetime,
     if target_date != now.date().isoformat():
         raise JobError("The target must remain the current JST day")
     return JobPlan("kyushu-actions-job-1", target_date, slots, trigger, operation,
-                   request_id, run_id, created.isoformat(), publish)
+                   request_id, run_id, created.isoformat(), publish, force_republish=force_republish)
 
 
 class NoRedirect(HTTPRedirectHandler):
@@ -210,30 +218,6 @@ def worker_history(repository: str, target_date: str, *, token: str) -> list[dic
         if len(runs) == total:
             return runs
     raise JobError("Worker request history was incomplete")
-
-
-def worker_ready(status: dict, plan: JobPlan, now: datetime) -> bool:
-    if plan.trigger != "worker" or status.get("schema") != "kyushu-pages-status-1":
-        return False
-    entry = (status.get("slots") or {}).get(plan.slots[0])
-    if not isinstance(entry, dict) or entry.get("valid_date") != plan.target_date:
-        return False
-    if entry.get("model") != "MSM" or entry.get("quality") != "complete":
-        return False
-    now = instant(now)
-    if now.date().isoformat() != plan.target_date:
-        return False
-    first_hour = 0 if plan.slots[0] == "0900" else 6
-    second_stage = instant(f"{plan.target_date}T{first_hour + 3:02d}:15:00+09:00")
-    hour = first_hour + (3 if now >= second_stage else 0)
-    threshold = instant(f"{plan.target_date}T{hour:02d}:00:00+09:00")
-    try:
-        initial = instant(entry["initial_time_jst"])
-        generated = instant(entry["generated_at_jst"])
-    except (KeyError, JobError):
-        return False
-    return (generated.date().isoformat() == plan.target_date
-            and threshold <= initial <= generated <= now + timedelta(seconds=60))
 
 
 def read_plan(path: Path) -> JobPlan:
@@ -306,7 +290,7 @@ def generate(args) -> dict:
 
 
 def build_candidate(args) -> dict:
-    from production.pages_publication import restore_previous, verify_published
+    from production.pages_publication import restore_previous
     from production.build_pages import build_pages
     plan = read_plan(args.plan)
     if plan.skip_reason:
@@ -325,15 +309,7 @@ def build_candidate(args) -> dict:
             previous = directory / "previous"
             restore_previous(args.origin, previous)
             status = json.loads((previous / "status.json").read_text())
-            if worker_ready(status, plan, datetime.now(JST)):
-                proof = verify_published(args.origin)
-                if proof["deployment_id"] != status["deployment_id"]:
-                    raise JobError("Public files changed during the readiness check")
-                read_plan(args.plan)
-                result = {"status": "already_current", "changed": False, "published": False,
-                          "target_date": plan.target_date, "public_readback": proof}
-            else:
-                result = refresh_editions(args, plan, directory, previous, status)
+            result = refresh_editions(args, plan, directory, previous, status)
     write_json(args.report, result)
     output_values(args.github_output, {"changed": str(result["changed"]).lower()})
     return result
@@ -353,7 +329,7 @@ def refresh_editions(args, plan, directory, previous, status) -> dict:
             child = subprocess.run(command, cwd=ROOT, timeout=320,
                                    env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"})
         except subprocess.TimeoutExpired:
-            raise JobError("Acquisition/rendering exceeded its time budget") from None
+            raise JobError(f"Acquisition/rendering exceeded its time budget for {slot}") from None
         if child.returncode == WEATHER_UNAVAILABLE:
             rejected[slot] = "weather_unavailable"
         elif child.returncode:
@@ -363,13 +339,16 @@ def refresh_editions(args, plan, directory, previous, status) -> dict:
 
     read_plan(args.plan)
     built = None
+    duplicates = []
     if targets:
         built = build_pages(targets, args.output, previous_dir=previous,
-                            automatic_updates_enabled=args.automatic_updates, refresh_targets=targets)
+                            automatic_updates_enabled=args.automatic_updates, refresh_targets=targets,
+                            force_republish=plan.force_republish)
+        duplicates = built["duplicate_slots"]
         rejected.update(built["rejected_slots"])
 
     retained, pending = {}, {}
-    if rejected:
+    if rejected or duplicates:
         # The initial restore may be several minutes old. Read the live site again.
         proof = verify_published(args.origin)
         read_plan(args.plan)
@@ -385,10 +364,18 @@ def refresh_editions(args, plan, directory, previous, status) -> dict:
             raise JobError("Public files changed during refresh; rebuild before deploying")
 
     changed = bool(built and built["updated_slots"])
-    return {"status": "candidate_ready" if changed else ("awaiting_delivery" if pending else "published_retained"),
+    if changed:
+        outcome = "candidate_ready"
+    elif pending:
+        outcome = "awaiting_delivery"
+    elif retained:
+        outcome = "published_retained"
+    else:
+        outcome = "duplicate_forecast"
+    return {"status": outcome,
             "changed": changed, "published": False, "target_date": plan.target_date, "slots": plan.slots,
             "retained": retained, "pending": pending, "previous_deployment_id": status["deployment_id"],
-            "build": built, **({"public_readback": proof} if rejected else {})}
+            "build": built, **({"public_readback": proof} if rejected or duplicates else {})}
 
 
 def predeploy(args) -> dict:
