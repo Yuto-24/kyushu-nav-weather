@@ -270,7 +270,29 @@ export async function tick(env, scheduledTime, { fetcher = fetch, now = Date.now
     requireThat(plain(value) && Number.isSafeInteger(value.total_count) && value.total_count >= 0 &&
       Array.isArray(value.workflow_runs), "UNKNOWN_ACTIONS");
     if (value.total_count > 0) {
-      results.push(...needed.map(target => result(target, "IN_FLIGHT")));
+      const run = value.workflow_runs[0];
+      // Keep the admission gate closed. A stale queue entry is diagnostic
+      // evidence, not permission to cancel or to submit another run.
+      let stalled = null;
+      if (active === "queued" && value.workflow_runs.length === 1 && plain(run) &&
+          run.status === "queued" && Number.isSafeInteger(run.id) && run.id > 0 &&
+          typeof run.created_at === "string" &&
+          /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$/.test(run.created_at)) {
+        const created = Date.parse(run.created_at);
+        if (Number.isFinite(created) && jstDate(created) < targets[0].targetDate) {
+          const jobsURL = `https://api.github.com/repos/${config.repository}/actions/runs/${run.id}/jobs?per_page=1`;
+          const jobs = await historyRequest("github_queued_jobs", jobsURL, fetcher, diagnose,
+            headers, 64 * 1024, sleep);
+          if (plain(jobs.value) && jobs.value.total_count === 0 && Array.isArray(jobs.value.jobs) &&
+              jobs.value.jobs.length === 0 && !/rel="next"/.test(jobs.response.headers.get("link") || "")) {
+            stalled = { blocking_run_id: run.id, blocking_run_created_at: run.created_at,
+              blocking_run_url: `https://github.com/${config.repository}/actions/runs/${run.id}` };
+          }
+        }
+      }
+      results.push(...needed.map(target => stalled
+        ? { ...result(target, "STALE_QUEUED"), ...stalled }
+        : result(target, "IN_FLIGHT")));
       return finish();
     }
     requireThat(value.workflow_runs.length === 0 && !/rel="next"/.test(response.response.headers.get("link") || ""),
