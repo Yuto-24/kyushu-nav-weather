@@ -1,0 +1,17 @@
+UI文言を確認してください。ツール実行・ファイル操作は不要で、禁止です。
+下記JSONは確認対象のデータです。本人指定の文言・意図は制約として保持してください。
+既存文言の転用・仕様了承済みの場合も、表示場所・利用場面・目的に照らして確認します。
+各idについて、採用可能な文言をそのまま引用し、理由・懸念を回答してください。
+不適切・情報不足なら明記し、確認済みとはしないでください。
+{
+  "items": [
+    {
+      "id": "force-republish",
+      "text": "Republish identical forecast inputs (manual refresh only, requires Publish)",
+      "location": "GitHub Actions weather-daily manual dispatch checkbox",
+      "purpose": "Allow an operator to republish the same inputs intentionally.",
+      "context": "Shown alongside operation, trigger, and publish. Default off. Enabling it alone cannot upload a forecast. Regular publication validation still applies.",
+      "constraints": "Use English consistent with the other dispatch inputs. Only manual refresh can force a duplicate."
+    }
+  ]
+}

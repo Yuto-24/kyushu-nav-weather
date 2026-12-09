@@ -1,0 +1,18 @@
+{
+  "items": [
+    {
+      "id": "force-republish",
+      "text": "Republish identical forecast inputs (manual refresh only, requires Publish)",
+      "location": "GitHub Actions weather-daily manual dispatch checkbox",
+      "purpose": "Allow an operator to republish the same inputs intentionally.",
+      "context": "Shown alongside operation, trigger, and publish. Default off. Enabling it alone cannot upload a forecast. Regular publication validation still applies.",
+      "constraints": "Use English consistent with the other dispatch inputs. Only manual refresh can force a duplicate.",
+      "source": {
+        "path": ".github/workflows/weather-daily.yml",
+        "start": "      force_republish:",
+        "end": "permissions:",
+        "expected": "      force_republish:\n        description: 'Republish identical forecast inputs (manual refresh only, requires Publish)'\n        type: boolean\n        default: false\n\npermissions:"
+      }
+    }
+  ]
+}

@@ -9,7 +9,7 @@ from urllib.parse import parse_qs, urlsplit
 
 from production import actions_job as job
 from production.actions_job import (
-    JobError, duplicate_worker, instant, resolve_plan, worker_ready, worker_history,
+    JobError, duplicate_worker, instant, resolve_plan, worker_history,
 )
 
 
@@ -90,43 +90,22 @@ class ActionsJobTests(unittest.TestCase):
         self.assertFalse(duplicate_worker(plan, [{"id": 101, "event": "workflow_dispatch", "display_title": title}]))
         self.assertFalse(duplicate_worker(plan, [{"id": 99, "event": "workflow_dispatch", "display_title": title + "-other"}]))
 
-    def test_schedule_never_skips_latest_source_selection(self):
-        plan = self.schedule("3,33 19 * * *", "2026-11-22T04:33:00+09:00")
-        status = {"schema": "kyushu-pages-status-1", "slots": {"0900": {
-            "valid_date": "2026-11-22", "model": "MSM", "quality": "complete",
-            "generated_at_jst": "2026-11-22T04:33:00+09:00"}}}
-        self.assertFalse(worker_ready(status, plan, instant("2026-11-22T04:34:00+09:00")))
-
-    def test_worker_initial_targets_and_stage_changes(self):
-        for slot, tick, initial, later, next_initial in (
-                ("0900", "0015", "00:00", "03:15", "03:00"),
-                ("1400", "0615", "06:00", "09:15", "09:00")):
-            created = f"2026-11-22T{tick[:2]}:{tick[2:]}:00+09:00"
-            plan = resolve_plan("workflow_dispatch", {"inputs": {
-                "trigger": "worker", "target_date": "2026-11-22", "slot": slot,
-                "request_id": f"worker-20261122-{slot}-{tick}", "publish": True,
-            }}, created_at=created, now=created, run_id=100, ref="refs/heads/main")
-            entry = {"valid_date": "2026-11-22", "model": "MSM", "quality": "complete",
-                     "initial_time_jst": f"2026-11-22T{initial}:00+09:00",
-                     "generated_at_jst": created}
-            status = {"schema": "kyushu-pages-status-1", "slots": {slot: entry}}
-            self.assertTrue(worker_ready(status, plan, instant(created)))
-            boundary = instant(f"2026-11-22T{later}:00+09:00")
-            self.assertTrue(worker_ready(status, plan, boundary - timedelta(seconds=1)))
-            # Regenerating the old Run at the boundary does not satisfy the new target.
-            entry["generated_at_jst"] = boundary.isoformat()
-            self.assertFalse(worker_ready(status, plan, boundary))
-            entry["initial_time_jst"] = f"2026-11-22T{next_initial}:00+09:00"
-            self.assertTrue(worker_ready(status, plan, boundary))
-            for field, value in (("model", "GSM"), ("quality", "partial"),
-                                 ("valid_date", "2026-11-21"),
-                                 ("initial_time_jst", "2026-11-22T23:00:00+09:00"),
-                                 ("generated_at_jst", "2026-11-21T23:59:00+09:00"),
-                                 ("generated_at_jst", "2026-11-22T23:59:00+09:00")):
-                with self.subTest(slot=slot, field=field, value=value):
-                    bad = {**status, "slots": {slot: {**entry, field: value}}}
-                    self.assertFalse(worker_ready(bad, plan, boundary))
-            self.assertFalse(worker_ready(status, plan, instant("2026-11-23T00:00:00+09:00")))
+    def test_force_requires_manual_refresh_and_preserves_publish_intent(self):
+        def manual(**inputs):
+            return resolve_plan("workflow_dispatch", {"inputs": inputs}, created_at="2026-11-22T06:00:00+09:00",
+                                now="2026-11-22T06:00:00+09:00", run_id=100, ref="refs/heads/main")
+        self.assertFalse(manual().force_republish)
+        self.assertFalse(self.worker().force_republish)
+        plan = manual(force_republish="true", publish="false")
+        self.assertTrue(plan.force_republish)
+        self.assertFalse(plan.publish)
+        with self.assertRaises(JobError):
+            self.worker(force_republish=True)
+        with self.assertRaises(JobError):
+            manual(force_republish=True, operation="initialize")
+        for invalid in ("yes", 1, None):
+            with self.subTest(invalid=invalid), self.assertRaises(JobError):
+                manual(force_republish=invalid)
 
     def test_all_worker_occurrences_and_outside_windows(self):
         expected = {
@@ -246,6 +225,41 @@ class RefreshOutcomeTests(unittest.TestCase):
             run.return_value.returncode = 1
             with self.assertRaisesRegex(JobError, "Generation failed"):
                 refresh()
+
+    def test_duplicate_inputs_from_all_triggers_require_public_readback_and_skip_upload(self):
+        day = "2026-11-22"
+        created = day + "T04:35:00+09:00"
+        events = [("schedule", {"schedule": "3,33 19 * * *"}),
+                  ("workflow_dispatch", {"inputs": {"slot": "both", "publish": True}}),
+                  ("workflow_dispatch", {"inputs": {"trigger": "worker", "slot": "0900", "publish": True,
+                                                    "request_id": "worker-20261122-0900-0435"}})]
+        for event_name, event in events:
+            plan = resolve_plan(event_name, event, created_at=created, now=created, run_id=1, ref="refs/heads/main")
+            with self.subTest(trigger=plan.trigger), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                args = SimpleNamespace(plan=root / "plan", output=root / "candidate", report=root / "report",
+                                       origin="https://example.test", automatic_updates=True,
+                                       github_output=str(root / "outputs"))
+                def restore(origin, previous):
+                    job.write_json(previous / "status.json", {"deployment_id": "prior"})
+                built = {"duplicate_slots": plan.slots, "updated_slots": [], "rejected_slots": {}}
+                proof = {"deployment_id": "prior", "verified": True}
+                with patch.object(job, "read_plan", return_value=plan), \
+                        patch("production.pages_publication.restore_previous", side_effect=restore), \
+                        patch.object(job.subprocess, "run", return_value=SimpleNamespace(returncode=0)) as run, \
+                        patch("production.build_pages.build_pages", return_value=built), \
+                        patch("production.pages_publication.verify_published", return_value=proof) as verify:
+                    result = job.build_candidate(args)
+                    self.assertEqual(run.call_count, len(plan.slots))
+                    self.assertEqual(result["status"], "duplicate_forecast")
+                    self.assertEqual(result["public_readback"], proof)
+                    self.assertEqual(Path(args.github_output).read_text(), "changed=false\n")
+                    verify.return_value = {"deployment_id": "different"}
+                    with self.assertRaisesRegex(JobError, "changed during refresh"):
+                        job.build_candidate(args)
+                    verify.side_effect = OSError("read failed")
+                    with self.assertRaises(OSError):
+                        job.build_candidate(args)
 
     def test_generate_reserves_exit_status_for_source_exhaustion(self):
         from production.weather_fetch import WeatherUnavailable

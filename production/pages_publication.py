@@ -296,6 +296,25 @@ def validate_archive_package(manifest: dict, directory: Path, *, now: datetime) 
     return entry, assets
 
 
+def forecast_identity(pointer: dict, files: dict, *, allow_legacy: bool = False) -> tuple | None:
+    """Use the validated weather JSON, including every adopted GRIB file and time endpoint."""
+    weather = json_object(files[pointer["files"]["weather_json"]["path"]])
+    metadata = weather["forecasts"][0]["metadata"]
+    records = metadata.get("source_records")
+    endpoints = metadata.get("source_valid_times_utc")
+    if allow_legacy and ("source_records" not in metadata or "source_valid_times_utc" not in metadata):
+        return None
+    require(isinstance(records, list) and records and all(
+        isinstance(record, dict) and isinstance(record.get("sha256"), str)
+        and SHA256.fullmatch(record["sha256"]) for record in records),
+        "Missing or invalid adopted source file digests")
+    require(isinstance(endpoints, list) and endpoints, "Missing source forecast times")
+    valid = common.timestamp(pointer["valid_at_jst"])
+    require(common.timestamp(metadata.get("target_valid_time_utc")) == valid, "Source target time mismatch")
+    return (pointer["model"], common.timestamp(pointer["initial_time_utc"]), valid,
+            tuple(common.timestamp(value) for value in endpoints), tuple(record["sha256"] for record in records))
+
+
 def replacement_allowed(current: dict | None, candidate: dict) -> None:
     if (current and candidate["valid_date"] == current["valid_date"]
             and current["model"] == candidate["model"]
