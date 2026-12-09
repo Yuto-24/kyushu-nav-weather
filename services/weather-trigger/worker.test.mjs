@@ -29,7 +29,7 @@ const historyRun = (requestClock = "0315", created = "03:15", id = 1, overrides 
   display_title: `weather-worker/2026-11-23/0900/worker-20261123-0900-${requestClock}`, ...overrides,
 });
 
-function mock({ status = pending(), active, recent = [], historyTotal, dispatch, afterHistory, historyHeaders } = {}) {
+function mock({ status = pending(), active, recent = [], historyTotal, dispatch, afterHistory, historyHeaders, activeRun = { id: 11 }, activeJobs } = {}) {
   const calls = [];
   const fetcher = async (url, options = {}) => {
     calls.push({ url, options });
@@ -41,9 +41,15 @@ function mock({ status = pending(), active, recent = [], historyTotal, dispatch,
     }
     const parsed = new URL(url);
     assert.equal(parsed.origin, "https://api.github.com");
-    assert.ok(parsed.pathname.includes(`/actions/workflows/${WORKFLOW}`));
+
     assert.equal(options.headers.Authorization, `Bearer ${env.GITHUB_TOKEN}`);
     assert.equal(options.headers["X-GitHub-Api-Version"], "2026-03-10");
+    if (parsed.pathname === "/repos/Example/kyushu-weather/actions/runs/11/jobs") {
+      assert.equal(parsed.searchParams.get("per_page"), "1");
+      assert.equal(options.method, undefined);
+      return activeJobs instanceof Response ? activeJobs : json(activeJobs);
+    }
+    assert.ok(parsed.pathname.includes(`/actions/workflows/${WORKFLOW}`));
     if (parsed.pathname.endsWith("/dispatches")) {
       assert.equal(options.method, "POST");
       if (dispatch) return dispatch(url, options);
@@ -52,7 +58,7 @@ function mock({ status = pending(), active, recent = [], historyTotal, dispatch,
     const state = parsed.searchParams.get("status");
     if (state) {
       assert.equal(parsed.searchParams.get("per_page"), "1");
-      return json({ total_count: state === active ? 1 : 0, workflow_runs: state === active ? [{ id: 11 }] : [] });
+      return json({ total_count: state === active ? 1 : 0, workflow_runs: state === active ? [activeRun] : [] });
     }
     assert.equal(parsed.searchParams.get("event"), "workflow_dispatch");
     assert.equal(parsed.searchParams.get("created"), ">=2026-11-22T15:00:00.000Z");
@@ -153,6 +159,37 @@ test("all active states including old approval waits stop dispatch", async () =>
     const result = await tick(env, at("03:15"), { fetcher: network.fetcher, now: () => at("03:15") });
     assert.equal(result.status, "IN_FLIGHT");
     assert.equal(network.posts().length, 0);
+  }
+});
+
+test("prior-JST-day queued workflow with no jobs reports its run and does not dispatch", async () => {
+  const activeRun = { id: 11, status: "queued", created_at: "2026-11-22T14:59:59Z" };
+  const network = mock({ active: "queued", activeRun, activeJobs: { total_count: 0, jobs: [] } });
+  const result = await tick(env, at("03:15"), { fetcher: network.fetcher, now: () => at("03:15") });
+  assert.equal(result.status, "STALE_QUEUED");
+  assert.equal(result.blocking_run_id, 11);
+  assert.equal(result.blocking_run_url, "https://github.com/Example/kyushu-weather/actions/runs/11");
+  assert.equal(network.posts().length, 0);
+  // Once GitHub no longer lists the old queue entry, use the existing dispatch path.
+  const cleared = mock();
+  assert.equal((await tick(env, at("03:15"), { fetcher: cleared.fetcher, now: () => at("03:15") })).status,
+    "DISPATCH_ACCEPTED");
+  assert.equal(cleared.posts().length, 1);
+});
+
+test("same JST day, running or unverified queued jobs do not qualify as stale", async () => {
+  const old = { id: 11, status: "queued", created_at: "2026-11-22T14:59:59Z" };
+  for (const [active, activeRun, activeJobs] of [
+    ["queued", { ...old, created_at: "2026-11-22T15:00:00Z" }, undefined],
+    ["in_progress", { ...old, status: "in_progress" }, undefined],
+    ["queued", old, { total_count: 1, jobs: [{ id: 22, status: "in_progress" }] }],
+    ["queued", old, { total_count: 0 }],
+  ]) {
+    const network = mock({ active, activeRun, activeJobs });
+    const result = await tick(env, at("03:15"), { fetcher: network.fetcher, now: () => at("03:15") });
+    assert.equal(result.status, "IN_FLIGHT");
+    assert.equal(network.posts().length, 0);
+    assert.equal(network.calls.some(call => call.url.includes("/actions/runs/11/jobs")), activeJobs !== undefined);
   }
 });
 
