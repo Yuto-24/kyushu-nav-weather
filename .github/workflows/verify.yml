@@ -40,6 +40,7 @@ jobs:
         run: |
           python -m unittest discover -s production -p test_weather_pipeline.py -v
           python -m unittest -v production.test_actions_job production.test_pages_publication
+          python -m unittest discover -s production/airport_forecast -t . -v
       - name: Check supplemental scheduling and dispatch boundaries
         run: node --test services/weather-trigger/worker.test.mjs
       - name: Check browser script syntax

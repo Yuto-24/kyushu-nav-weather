@@ -1,0 +1,132 @@
+"""Refresh the airport forecast without changing existing 0900/1400 editions."""
+from argparse import ArgumentParser
+from datetime import datetime, timedelta
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from time import monotonic
+from urllib.error import HTTPError, URLError
+
+from production import pages_publication as pages
+from production.build_pages import build_pages
+from production.actions_job import output_values
+from production.weather_fetch import _download
+from .forecast import UTC, hours, surface_urls, merge_payloads
+from .refresh_candidate import CHECK_MINUTES, refresh, target_date
+from .surface import forecast_from_grib
+
+
+def acquire(day, as_of, previous, *, download=_download, decode=forecast_from_grib):
+    """Retain per-cell samples; only request files that could add a newer cell."""
+    latest = as_of.replace(hour=as_of.hour // 3 * 3, minute=0, second=0, microsecond=0)
+    payload = previous.get("surface", {"date_jst": day.isoformat(), "forecasts": []})
+    if payload["date_jst"] != day.isoformat():
+        payload = {"date_jst": day.isoformat(), "forecasts": []}
+    files = dict(previous.get("files", {})) if previous.get("surface", {}).get("date_jst") == day.isoformat() else {}
+    deadline = monotonic() + 230  # Existing kyushu-wx acquisition budget.
+    failures = []
+    with TemporaryDirectory(prefix="airport-surface-") as work:
+        local = Path(work) / "surface.grib2"
+        run = latest
+        first_valid, last_valid = (hours(day)[i].astimezone(UTC) for i in (0, -1))
+        candidates = []
+        while run >= first_valid - timedelta(hours=78):
+            if run <= last_valid:
+                candidates.append(run)
+            run -= timedelta(hours=3)
+        for run in candidates:
+            if monotonic() >= deadline:
+                break
+            marker = run.isoformat().replace("+00:00", "Z")
+            existing = {}
+            for row in payload["forecasts"]:
+                if row["model_run_utc"] >= marker:
+                    existing[row["time"]] = existing.get(row["time"], 0) + 1
+            valid = [t for t in hours(day) if 0 <= (t - run).total_seconds() / 3600 <=
+                     (78 if run.hour % 6 == 0 else 39) and existing.get(t.strftime("%H%M"), 0) != 7]
+            if not valid:
+                continue
+            for url in surface_urls(run, day):
+                key = url.rsplit("/", 1)[-1]
+                limits = key.split("_FH")[1].split("_", 1)[0]
+                start, end = map(int, limits.split("-"))
+                if key in files or not any(start <= (t - run).total_seconds() / 3600 <= end for t in valid):
+                    continue
+                try:
+                    download(url, local, as_of, deadline)
+                    partial = decode([local], run, day)
+                    payload = merge_payloads(day, payload, partial)
+                    if partial["forecasts"]:
+                        files[key] = True
+                    else:
+                        failures.append((key, "NoEligibleCells"))
+                except (ValueError, OSError, RuntimeError, URLError) as exc:
+                    if not isinstance(exc, HTTPError) or exc.code != 404:
+                        failures.append((key, type(exc).__name__))
+    return payload, files, failures
+
+
+def assemble(origin, output, instant, *, acquire_surface=acquire, refresh_inputs=refresh):
+    with TemporaryDirectory(prefix="airport-pages-") as work:
+        prior_dir = Path(work) / "prior"
+        prior = pages.restore_previous(origin, prior_dir)
+        state_path = prior_dir / "airports" / "inputs.json"
+        previous = json.loads(state_path.read_text()) if state_path.exists() else {}
+        day = target_date(instant)
+        surface, sources, source_errors = acquire_surface(day, instant, previous)
+        display, charts, chart_errors = refresh_inputs(instant, previous.get("charts", {}), [surface])
+        state = {"surface": surface, "files": sources, "charts": charts}
+        files = {"airports/index.html": Path(__file__).with_name("index.html").read_bytes(),
+                 "airports/latest.json": pages.common.json_bytes(display),
+                 "airports/inputs.json": pages.common.json_bytes(state)}
+        changed = any(not (prior_dir / path).is_file() or (prior_dir / path).read_bytes() != body
+                      for path, body in files.items())
+        if changed:
+            snapshot = pages.local_snapshot(prior_dir)
+            # Preserve exactly what existing deployment exposes through config.json.
+            root = pages.HTTPReader(origin)
+            config_body = root("config.json", pages.MAX_FRONTEND_BYTES)
+            pages.check_frontend("config.json", config_body, snapshot.status["frontend_sha256"]["config.json"],
+                                 allow_analytics=False)
+            config = pages.json_object(config_body)
+            status_body = root("status.json", pages.MAX_STATUS_BYTES)
+            pages.require(status_body == snapshot.files["status.json"], "Publication changed during airport generation")
+            build_pages([], output, previous_dir=prior_dir, airport_files=files,
+                        automatic_updates_enabled=config["automatic_updates_enabled"])
+        return {"changed": changed, "target_date": day.isoformat(),
+                "base": prior["deployment_id"], "cells": len(display["forecasts"]),
+                "chart_errors": chart_errors, "source_errors": source_errors}
+
+
+def main():
+    parser = ArgumentParser(description=__doc__)
+    parser.add_argument("operation", choices=("build", "predeploy"))
+    parser.add_argument("--origin", required=True)
+    parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--report", type=Path, required=True)
+    parser.add_argument("--scheduled-for", type=datetime.fromisoformat, required=True)
+    parser.add_argument("--github-output")
+    args = parser.parse_args()
+    now = datetime.now(UTC)
+    instant = args.scheduled_for
+    if (instant.utcoffset() is None or instant.minute % CHECK_MINUTES or instant.second or
+            instant.microsecond or instant > now or target_date(instant) != target_date(now)):
+        parser.error("expected a non-future 20-minute occurrence for the current forecast day")
+    if args.operation == "build":
+        report = assemble(args.origin, args.output, now)
+        args.report.write_text(json.dumps(report))
+        output_values(args.github_output, {"changed": "true" if report["changed"] else "false"})
+    else:
+        report = json.loads(args.report.read_text())
+        snapshot = pages.local_snapshot(args.output, include_frontend=True)
+        current = pages.json_object(pages.HTTPReader(args.origin)("status.json", pages.MAX_STATUS_BYTES))
+        pages.validate_status(current)
+        if (not report["changed"] or current["deployment_id"] != report["base"] or
+            report["target_date"] != target_date(now).isoformat() or
+            pages.json_object(snapshot.files["airports/latest.json"])["date_jst"] != report["target_date"]):
+            raise pages.PagesError("Airport candidate changed or no longer matches the current publication")
+    print(json.dumps(report))
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,103 @@
+"""Read the two static JMA forecast images for each airport, including replacements."""
+import hashlib
+from subprocess import CalledProcessError
+from datetime import datetime, timezone
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from urllib.error import HTTPError, URLError
+from urllib.request import Request, urlopen
+
+from .forecast import AIRPORTS
+from .chart_reader import scan
+
+BASE = "https://www.data.jma.go.jp/airinfo/data/pict/taf"
+PARTS = {1:"QMCD98",2:"QMCJ98"}
+PNG = b"\x89PNG\r\n\x1a\n"
+
+def image_url(airport, part):
+    if airport not in AIRPORTS or part not in PARTS:
+        raise ValueError("unrecognized chart")
+    return f"{BASE}/{PARTS[part]}_{airport}.png"
+
+def get_image(url, etag):
+    headers = {"Accept":"image/png","Cache-Control":"no-cache","User-Agent":"Kyushu-airport-forecast"}
+    if etag:
+        headers["If-None-Match"] = etag
+    try:
+        with urlopen(Request(url,headers=headers),timeout=20) as response:
+            if response.status != 200 or response.url != url:
+                raise ValueError("unexpected chart response")
+            # A 1200×780 product must fit within the decoder's input bound.
+            body = response.read(5_000_001)
+            if len(body)>5_000_000 or not body.startswith(PNG):
+                raise ValueError("not a forecast PNG")
+            return body,response.headers.get("ETag")
+    except HTTPError as e:
+        if e.code == 304 and etag:
+            return None,etag
+        raise
+
+def parse_image(airport, part, body):
+    with TemporaryDirectory() as tmp:
+        path=Path(tmp)/f"{airport}_P{part}.png"
+        path.write_bytes(body)
+        issue,rows=scan(path)
+    periods=[]
+    for start,end,w in rows:
+        direction,speed = map(int,w.split("/"))
+        periods.append(dict(airport=airport,issue_time=issue.isoformat(),start=start.isoformat(),
+                            end=end.isoformat(),direction_true=direction,speed_kt=speed))
+    return issue,periods
+
+def keep_uncovered(prior, incoming, now):
+    """Only replace the intervals provided by a validated new bulletin."""
+    spans=[(datetime.fromisoformat(p["start"]),datetime.fromisoformat(p["end"])) for p in incoming]
+    kept=[]
+    for p in prior:
+        a,b=(datetime.fromisoformat(p[k]) for k in ("start","end"))
+        if b<=now:
+            continue
+        segments=[(a,b)]
+        for lo,hi in spans:
+            remaining=[]
+            for x,y in segments:
+                if y<=lo or x>=hi:
+                    remaining.append((x,y))
+                else:
+                    if x<lo: remaining.append((x,lo))
+                    if hi<y: remaining.append((hi,y))
+            segments=remaining
+        kept.extend(dict(p,start=x.isoformat(),end=y.isoformat()) for x,y in segments)
+    return [*kept,*incoming]
+
+def refresh_charts(previous, as_of, *, fetch_image=get_image, parse=parse_image):
+    """Return successfully validated charts and names of any sources not refreshed."""
+    if as_of.utcoffset() is None:
+        raise ValueError("refresh time needs timezone")
+    out=dict(previous)
+    problems={}
+    for airport in AIRPORTS:
+        for part in PARTS:
+            key=f"{airport}_P{part}"
+            old=previous.get(key)
+            try:
+                body,etag = fetch_image(image_url(airport,part),old.get("etag") if old else None)
+                if body is None:
+                    if old is None:
+                        raise ValueError("no cached chart for unchanged response")
+                    continue
+                digest=hashlib.sha256(body).hexdigest()
+                if old and digest==old["sha256"]:
+                    out[key]=dict(old,etag=etag)
+                    continue
+                issue,periods=parse(airport,part,body)
+                if issue>as_of.astimezone(timezone.utc):
+                    raise ValueError("chart issue time in future")
+                if old and issue < datetime.fromisoformat(old["issue_time"]):
+                    raise ValueError("chart publication older than accepted")
+                merged=keep_uncovered(old["periods"] if old else (),periods,as_of)
+                out[key]=dict(sha256=digest,etag=etag,issue_time=issue.isoformat(),periods=merged)
+            except (OSError, URLError, ValueError, CalledProcessError) as e:
+                # No bad response or stale revision can replace an accepted chart.
+                problems[key]=type(e).__name__
+    return out,problems

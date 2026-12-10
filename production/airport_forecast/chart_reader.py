@@ -1,0 +1,116 @@
+"""Extract issue time, UTC column end labels and sustained wind from 1200x780 JMA charts."""
+import re
+import subprocess
+import sys
+from datetime import datetime, timedelta, timezone
+from io import BytesIO
+from pathlib import Path
+
+from PIL import Image, ImageOps
+
+
+def read(image, box, whitelist=None):
+    cropped = ImageOps.grayscale(image.crop(box)).point(lambda v: 0 if v < 118 else 255)
+    cropped = ImageOps.expand(cropped.resize((cropped.width * 3, cropped.height * 3)), border=15, fill=255)
+    stream = BytesIO()
+    cropped.save(stream, "PNG")
+    cmd = ["tesseract", "stdin", "stdout", "--psm", "7"]
+    if whitelist:
+        cmd += ["-c", f"tessedit_char_whitelist={whitelist}"]
+    return subprocess.run(cmd, input=stream.getvalue(), capture_output=True, check=True).stdout.decode().strip()
+
+
+def scan(path):
+    a, part_text = path.stem.split("_P")
+    part = int(part_text)
+    im = Image.open(path).convert("RGB")
+    if im.size != (1200, 780) or part not in (1, 2):
+        raise ValueError("unknown chart layout")
+    span = 1 if part == 1 else 3
+    # Auto charts sampled at Tanegashima use a different font and vertical offset.
+    pp = a == "RJFG"
+    hy0,hy1 = (84,102) if pp else (91,109)
+    wy0,wy1 = (178,195) if pp else (183,202)
+    if read(im,(47,8,124,43),"ABCDEFGHIJKLMNOPQRSTUVWXYZ") != a:
+        raise ValueError("airport mismatch")
+    issue = read(im,(805 if not pp else 830,43 if pp else 46,1165,67))
+    if pp:
+        clock = read(im,(947,43,1030,61),"0123456789UTC")
+        issue = re.sub(r"^(ISSUED\s+TIME\s+)\S+(?=\s+\d{1,2}\s)", lambda m: m[1]+clock, issue)
+    m = re.fullmatch(r"ISSUED\s+TIME\s+([0-9O]{4})\s*UTC\s+([0-9O]{1,2})\s+([A-Z]{3})\s+(\d{4})", issue)
+    if not m:
+        raise ValueError(f"issue time unreadable: {issue!r}")
+    stamp = datetime.strptime(" ".join((m[1].replace("O","0"), m[2].replace("O","0"), m[3], m[4])) , "%H%M %d %b %Y").replace(tzinfo=timezone.utc)
+    title = read(im,(46,10,1000,40))
+    amd = bool(re.search(r"Part[12]\s*\(AMD\)",title))
+    if "AMD" in title and not re.search(rf"Part{part}\s*\(AMD\)",title):
+        raise ValueError(f"amendment header mismatch: {title!r}")
+    # Positions are measured from the actual separators rather than assuming
+    # all Part 1 charts have 12 columns. The AMD sample has only 8.
+    splits=[]
+    for x in range(217,1150):
+        if all(max(im.getpixel((x,y)))<75 for y in range(*( (87,101) if pp else (93,107) ))):
+            if splits and x==splits[-1][-1]+1: splits[-1].append(x)
+            else: splits.append([x])
+    edges=[round(sum(group)/len(group)) for group in splits]
+    width = [y-x for x,y in zip(edges, edges[1:])]
+    size = len(width)
+    max_columns = 12 if part==1 else 6
+    if (not width or not 217<=edges[0]<=220 or not 1138<=edges[-1]<=1147
+        or not 1<=size<=max_columns or max(width)-min(width)>4
+        or (not amd and size!=max_columns)):
+        raise ValueError("unrecognized column layout")
+    if part == 1 and not amd:
+        cycle = (stamp + timedelta(hours=1)).replace(minute=0)
+        if cycle.hour not in (0,6,12,18) or stamp.minute != 5:
+            raise ValueError("unverified Part1 cycle formula")
+    data = []
+    for i in range(size):
+        x0,x1=edges[i:i+2]
+        marks=read(im,(x0+3,hy0,x1-3,hy1),"~0123456789/").strip("~")
+        if part == 1:
+            end = ((stamp.replace(minute=0) if amd else cycle) + timedelta(hours=i+1))
+            fmt = "%H"
+        else:
+            fmt = "%d/%H"
+            if i:
+                end = data[-1][1] + timedelta(hours=span)
+            else:
+                if not re.fullmatch(r"\d{2}/\d{2}", marks):
+                    raise ValueError(f"bad day/hour header: {marks!r}")
+                candidates = [
+                    day.replace(hour=int(marks[3:]))
+                    for delta in range(-31, 32) if int(marks[3:]) < 24
+                    for day in [(stamp + timedelta(days=delta)).replace(minute=0)]
+                    if day.day == int(marks[:2])
+                ]
+                candidates.sort(key=lambda t: abs(t-stamp))
+                if not candidates or (len(candidates)>1 and abs(candidates[0]-stamp)==abs(candidates[1]-stamp)):
+                    raise ValueError("unresolved month rollover")
+                end=candidates[0]
+        if marks != end.strftime(fmt):
+            raise ValueError(f"column date mismatch: {i+1}: {marks!r}, expected {end.isoformat()}")
+        wind=read(im,(x0+2,wy0,x1-2,wy1),"0123456789/VRB")
+        if not re.fullmatch(r"(?:[0-3]\d\d|VRB)/\d\d",wind):
+            raise ValueError(f"unreadable wind column {i+1}: {wind!r}")
+        if wind.startswith("VRB"):
+            raise ValueError(f"variable wind needs verification, column {i+1}")
+        ws = tuple(map(int,wind.split("/")))
+        if ws[0] > 360 or ws[0] % 10:
+            raise ValueError(f"unexpected direction: {wind!r}")
+        data.append((end-timedelta(hours=span),end,wind))
+    if data[-1][1] <= stamp:
+        raise ValueError("chart expires before issue")
+    if amd:
+        data=[(max(start,stamp),end,wind) for start,end,wind in data if end>stamp]
+    return stamp,data
+
+
+if __name__=="__main__":
+    for name in sys.argv[1:]:
+        p=Path(name)
+        try:
+            issue, result = scan(p)
+            print(p.stem, issue.isoformat(), " ".join(r[2] for r in result), flush=True)
+        except ValueError as e:
+            print(p.stem,"FAILED",e, flush=True)

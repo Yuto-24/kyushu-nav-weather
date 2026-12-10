@@ -54,7 +54,8 @@ MAX_FRONTEND_BYTES = 1024 * 1024
 PUBLIC_FRONTEND = ("index.html", "app.js", "style.css", "config.json", "bootstrap/manifest.json")
 LOCAL_FRONTEND = (*PUBLIC_FRONTEND, "404.html", "_headers")
 MAX_SNAPSHOT_BYTES = 52 * 1024 * 1024
-MAX_FETCHES = 19  # Two status reads, ten forecast files and seven local frontend files.
+AIRPORT_FILES = ("airports/index.html", "airports/latest.json", "airports/inputs.json")
+MAX_FETCHES = 19 + len(AIRPORT_FILES)
 MAX_VERIFICATION_SECONDS = 300
 MAX_VERIFICATION_REQUESTS = 96
 MAX_VERIFICATION_BYTES = 128 * 1024 * 1024
@@ -194,7 +195,7 @@ def check_frontend(path: str, body: bytes, expected_hash: str, *, allow_analytic
     if common.sha256(body) == expected_hash:
         return
     suffix = CLOUDFLARE_ANALYTICS + HTML_END
-    if (allow_analytics and path == "index.html" and body.endswith(suffix)
+    if (allow_analytics and path in ("index.html", "airports/index.html") and body.endswith(suffix)
             and body.count(CLOUDFLARE_ANALYTICS) == 1):
         original = body[:-len(suffix)] + HTML_END
         if common.sha256(original) == expected_hash:
@@ -410,7 +411,7 @@ def make_release(manifest: dict, directory: Path, *, now: datetime,
 
 
 def status_for(pointers: dict[str, dict], files: dict[str, bytes], *, now: datetime,
-               frontend_hashes: dict | None = None) -> dict:
+               frontend_hashes: dict | None = None, airport_files: dict | None = None) -> dict:
     slots = {}
     for slot in SLOTS:
         value = pointers.get(slot)
@@ -426,6 +427,10 @@ def status_for(pointers: dict[str, dict], files: dict[str, bytes], *, now: datet
                        "pointer": descriptor(pointer_path, files[pointer_path])}
     status = {"schema": STATUS_SCHEMA, "built_at_jst": common.timestamp(now).astimezone(JST).isoformat(),
               "slots": slots, "frontend_sha256": frontend_hashes or {}}
+    if airport_files:
+        status["airport_files"] = {path: descriptor(path, airport_files[path],
+                                                    "text/html" if path.endswith(".html") else "application/json")
+                                   for path in AIRPORT_FILES}
     status["deployment_id"] = "pages-" + common.sha256(common.json_bytes(status))[:24]
     return status
 
@@ -439,6 +444,13 @@ def validate_status(status: dict) -> None:
     identity = {key: value for key, value in status.items() if key != "deployment_id"}
     require(status["deployment_id"] == "pages-" + common.sha256(common.json_bytes(identity))[:24],
             "Deployment status identity mismatch")
+    if "airport_files" in status:
+        airport_files = status["airport_files"]
+        require(isinstance(airport_files, dict) and set(airport_files) == set(AIRPORT_FILES),
+                "Invalid airport forecast inventory")
+        for path, record in airport_files.items():
+            validate_descriptor(record, limit=MAX_FRONTEND_BYTES, expected_path=path,
+                                media_type="text/html" if path.endswith(".html") else "application/json")
     for slot, summary in status["slots"].items():
         if summary is None:
             continue
@@ -478,7 +490,7 @@ class HTTPReader:
         common.safe_key(path)
         self.sequence += 1
         # Pages redirects /index.html to /; select the canonical path explicitly.
-        request_path = "" if path == "index.html" else path
+        request_path = "" if path == "index.html" else ("airports/" if path == "airports/index.html" else path)
         request = Request(f"{self.origin}/{request_path}?_snapshot={self.nonce}-{self.sequence}",
                           headers={"Accept-Encoding": "identity", "Cache-Control": "no-cache",
                                    "User-Agent": "KyushuNavWeather-PagesPublication/1"})
@@ -611,6 +623,18 @@ def snapshot_from_reader(reader: Callable[[str, int], bytes], *, now: datetime |
                         all(public[key] == local[key] for key in ("bytes", "sha256", "media_type")),
                         "Public artifact differs from renderer manifest")
             pointers[slot] = pointer
+    if slots == SLOTS:
+        for path, record in status.get("airport_files", {}).items():
+            body = get(path, MAX_FRONTEND_BYTES if path.endswith(".html") else record["bytes"])
+            if path.endswith(".html"):
+                check_frontend(path, body, record["sha256"], allow_analytics=allow_analytics or isinstance(reader, HTTPReader))
+                if common.sha256(body) != record["sha256"]:
+                    suffix = CLOUDFLARE_ANALYTICS + HTML_END
+                    body = body[:-len(suffix)] + HTML_END
+                checked_body(record, body)
+            else:
+                checked_body(record, body)
+            files[path] = body
     final_status = get("status.json", MAX_STATUS_BYTES)
     if final_status != status_body:
         validate_status(json_object(final_status))

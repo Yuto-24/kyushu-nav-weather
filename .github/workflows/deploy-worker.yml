@@ -54,7 +54,7 @@ jobs:
               config.vars?.MODE !== 'dispatch' ||
               config.vars?.GITHUB_REPOSITORY !== 'Yuto-24/kyushu-nav-weather' ||
               config.vars?.STATUS_URL !== 'https://kyushu-wx.yuto24.com/status.json' ||
-              JSON.stringify(config.triggers?.crons) !== JSON.stringify(['15,35,55 0,1,15-23 * * *']) ||
+              JSON.stringify(config.triggers?.crons) !== JSON.stringify(['15,35,55 0,1,15-23 * * *', '0,20,40 * * * *']) ||
               config.routes !== undefined || config.route !== undefined) {
             throw new Error('Deployment target or Worker operating contract changed');
           }
@@ -63,9 +63,10 @@ jobs:
         if: inputs.mode == 'deploy'
         working-directory: services/weather-trigger
         env:
+          AIRPORT_FORECAST_ENABLED: ${{ vars.AIRPORT_FORECAST_ENABLED }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_WORKER_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
         run: |
           test -n "$CLOUDFLARE_API_TOKEN"
           test -n "$CLOUDFLARE_ACCOUNT_ID"
-          npm exec --yes --package=wrangler@4.156.2 -- wrangler deploy --config wrangler.jsonc
+          npm exec --yes --package=wrangler@4.156.2 -- wrangler deploy --config wrangler.jsonc --var "AIRPORT_FORECAST_ENABLED:${AIRPORT_FORECAST_ENABLED:-false}"

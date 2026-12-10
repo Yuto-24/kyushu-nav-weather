@@ -2,6 +2,7 @@
 export const WORKFLOW = "weather-daily.yml";
 export const API_VERSION = "2026-03-10";
 export const STATUS_LIMIT = 4096;
+export const AIRPORT_CRON = "0,20,40 * * * *";
 export const HISTORY_LIMIT = 30;
 export const HISTORY_PAGES = 10;
 export const HISTORY_BYTES = 256 * 1024;
@@ -332,6 +333,24 @@ export async function tick(env, scheduledTime, { fetcher = fetch, now = Date.now
   return finish();
 }
 
+export async function airportTick(env, scheduledTime, { fetcher = fetch, diagnose = noDiagnostics } = {}) {
+  if (env.AIRPORT_FORECAST_ENABLED !== "true") return { status: "DISABLED" };
+  const config = configuration(env);
+  const slot = new Date(Math.floor(scheduledTime / 60000) * 60000);
+  requireThat(Number.isFinite(slot.getTime()) && [0, 20, 40].includes(slot.getUTCMinutes()), "INVALID_OCCURRENCE");
+  if (env.MODE === "observe") return { status: "WOULD_DISPATCH" };
+  requireThat(typeof env.GITHUB_TOKEN === "string" && env.GITHUB_TOKEN, "MISSING_TOKEN");
+  const endpoint = config.api.replace(WORKFLOW, "airport-forecast.yml");
+  const receipt = await request("airport_dispatch", `${endpoint}/dispatches`, fetcher, diagnose, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${env.GITHUB_TOKEN}`, Accept: "application/vnd.github+json",
+      "X-GitHub-Api-Version": API_VERSION, "Content-Type": "application/json" },
+    body: JSON.stringify({ ref: env.GITHUB_BRANCH, return_run_details: true,
+      inputs: { scheduled_for: slot.toISOString(), publish: "true" } }),
+  });
+  return { status: "DISPATCH_ACCEPTED", ...dispatchReceipt(receipt.value, config.repository) };
+}
+
 export default {
   // workers.dev/preview URLs are also disabled in configuration. There is no
   // public manual dispatch endpoint, even if a future operator adds a route.
@@ -340,7 +359,9 @@ export default {
     const diagnostics = [];
     let result;
     try {
-      result = await tick(env, event.scheduledTime, { diagnose: record => diagnostics.push(record) });
+      const options = { diagnose: record => diagnostics.push(record) };
+      result = event.cron === AIRPORT_CRON ? await airportTick(env, event.scheduledTime, options)
+        : await tick(env, event.scheduledTime, options);
       if (result.status === "UNKNOWN") throw new Fault("SLOT_DISPATCH_UNCONFIRMED");
     } catch (error) {
       result = { ...result, status: "UNKNOWN", publication: "NOT_VERIFIED",

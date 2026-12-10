@@ -251,6 +251,28 @@ class PagesPublicationTests(unittest.TestCase):
         self.assertTrue(verified["verified"])
         self.assertEqual(verified["files_verified"], 16)
 
+    def test_airport_assets_survive_existing_sector_updates_and_verified_restore(self):
+        previous = self.initial_site()
+        airports = {"airports/index.html": b"<html>test</html>",
+                    "airports/latest.json": b'{"date_jst":"2026-11-22","forecasts":[]}',
+                    "airports/inputs.json": b'{}'}
+        public = self.root / "airport-site"
+        build_pages([], public, previous_dir=previous, airport_files=airports, now=self.now)
+        for slot in p.SLOTS:
+            self.assertEqual((public / f"latest/{slot}.json").read_bytes(),
+                             (previous / f"latest/{slot}.json").read_bytes())
+        restored = self.root / "airport-restored"
+        p.restore_previous("https://nav-test.pages.dev", restored, reader=self.reader(public), now=self.now)
+        sector = self.root / "sector-refresh"
+        build_pages([], sector, previous_dir=restored, now=self.now)
+        for path, body in airports.items():
+            self.assertEqual((sector / path).read_bytes(), body)
+        self.assertTrue(p.verify_published("https://nav-test.pages.dev", sector,
+                                          reader=self.reader(sector), now=self.now)["verified"])
+        (sector / "airports" / "latest.json").write_bytes(b'{"forecasts":[1]}')
+        with self.assertRaises(p.common.InvalidPackage):
+            p.local_snapshot(sector, now=self.now)
+
     def test_restore_digest_failure_does_not_replace_previous_local_snapshot(self):
         public = self.initial_site()
         destination = self.root / "prior"

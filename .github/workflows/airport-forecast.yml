@@ -1,0 +1,76 @@
+name: airport-forecast
+on:
+  workflow_dispatch:
+    inputs:
+      scheduled_for:
+        description: 'UTC occurrence timestamp for the 20-minute forecast refresh'
+        required: true
+        type: string
+      publish:
+        description: 'Deploy a changed, verified airport forecast'
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+# A Pages deployment replaces the entire site, not just /airports/.
+concurrency:
+  group: weather-publication
+  cancel-in-progress: false
+  queue: max
+
+jobs:
+  airport-forecast:
+    if: github.ref == 'refs/heads/main' && (!inputs.publish || vars.AIRPORT_FORECAST_ENABLED == 'true')
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    env:
+      SCHEDULED_FOR: ${{ inputs.scheduled_for }}
+      WEATHER_ORIGIN: ${{ vars.WEATHER_ORIGIN }}
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: |
+            production/requirements-weather.txt
+            production/requirements-renderer.txt
+      - name: Install the existing weather runtime and Tesseract
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y tesseract-ocr
+          python -m pip install -r production/requirements-weather.txt -r production/requirements-renderer.txt
+      - name: Generate a complete Pages candidate
+        id: build
+        run: |
+          python -m production.airport_forecast.job build --origin "$WEATHER_ORIGIN" \
+            --scheduled-for "$SCHEDULED_FOR" --output "$RUNNER_TEMP/airport-site" \
+            --report "$RUNNER_TEMP/airport-result.json" --github-output "$GITHUB_OUTPUT"
+      - uses: actions/setup-node@v4
+        if: inputs.publish && steps.build.outputs.changed == 'true'
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: services/weather-trigger/package-lock.json
+      - name: Deploy without replacing the existing sector forecasts
+        if: inputs.publish && steps.build.outputs.changed == 'true'
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_PAGES_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_PAGES_PROJECT: ${{ vars.CLOUDFLARE_PAGES_PROJECT }}
+        run: |
+          test -n "$CLOUDFLARE_API_TOKEN"
+          test -n "$CLOUDFLARE_ACCOUNT_ID"
+          test "$CLOUDFLARE_PAGES_PROJECT" = kyushu-nav-weather
+          npm ci --prefix services/weather-trigger --ignore-scripts
+          python -m production.airport_forecast.job predeploy --origin "$WEATHER_ORIGIN" \
+            --scheduled-for "$SCHEDULED_FOR" --output "$RUNNER_TEMP/airport-site" \
+            --report "$RUNNER_TEMP/airport-result.json"
+          services/weather-trigger/node_modules/.bin/wrangler pages deploy "$RUNNER_TEMP/airport-site" \
+            --project-name "$CLOUDFLARE_PAGES_PROJECT" --branch main
+          python -m production.build_pages verify --origin "$WEATHER_ORIGIN" \
+            --expected-dir "$RUNNER_TEMP/airport-site" --wait-seconds 90

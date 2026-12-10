@@ -127,3 +127,13 @@ node --check production/web/app.js
 実MSM/GSM取得・採用済み180行の同値確認は実施済み。新経路ではJST対象日、Workerの起動契約、二重処理、目標初期時刻と06:15の両版判定、地形/欠損、公開の途中失敗、2枠保持、全読戻しを重点検証する。外部サービスの実行・公開・自然Cronはローカル検証とは別に確認する。
 
 既知の失敗と設計判断は `production/infra_reuse_notes.md`、Worker固有の判断は `services/weather-trigger/README.md` に保持する。
+
+### 空港予報
+
+`/airports/` に九州7空港の時間別予報を表示する。前日15:00 JSTから翌日分を確認し、欠損があっても公開できる。風は対象時刻を含む気象庁の時系列予報を優先する。AMDも同じURLから取得する。気温と予想QNHには各セルで最新のMSM地上予報を使用する。
+
+- 起動：既存のCloudflare Workerから20分間隔で `airport-forecast.yml` を起動
+- 配信：既存Pagesへ同じ排他グループで配備
+- 保持：上空気象の更新では空港予報を保持し、空港予報の更新では09:00版・14:00版を保持
+- 起動設定：GitHub Actions変数 `AIRPORT_FORECAST_ENABLED` を有効にした後、既存Workerを配備
+- 確認：Actions実行、両方の上空気象と空港予報の公開読戻し、実際のCronを個別に確認

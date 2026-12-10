@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
 import { execFileSync } from "node:child_process";
-import worker, { tick, occurrence, STATUS_LIMIT, WORKFLOW, HISTORY_LIMIT, HISTORY_PAGES } from "./worker.mjs";
+import worker, { airportTick, tick, occurrence, STATUS_LIMIT, WORKFLOW, HISTORY_LIMIT, HISTORY_PAGES } from "./worker.mjs";
 
 const env = {
   MODE: "dispatch", STATUS_URL: "https://weather.example.test/status.json",
@@ -301,7 +301,7 @@ test("HTTP entry point is closed and checked-in configuration uses the approved 
   assert.equal(response.status, 404);
   const config = JSON.parse(await readFile(new URL("wrangler.jsonc", import.meta.url), "utf8"));
   assert.equal(config.vars.MODE, "dispatch");
-  assert.deepEqual(config.triggers.crons, ["15,35,55 0,1,15-23 * * *"]);
+  assert.deepEqual(config.triggers.crons, ["15,35,55 0,1,15-23 * * *", "0,20,40 * * * *"]);
   assert.equal(config.workers_dev, false);
   assert.equal(config.preview_urls, false);
   assert.equal(config.kv_namespaces, undefined);
@@ -446,7 +446,7 @@ print(json.dumps(admitted))
     `${String((hour + 9) % 24).padStart(2, "0")}:${minute}`));
   assert.deepEqual(cronClocks.sort(), [...new Set(Object.values(expected).flat())].sort());
   const deploy = await readFile(new URL("../../.github/workflows/deploy-worker.yml", import.meta.url), "utf8");
-  assert.ok(deploy.includes(`JSON.stringify(['${config.triggers.crons[0]}'])`));
+  assert.ok(deploy.includes(`JSON.stringify(['${config.triggers.crons[0]}', '${config.triggers.crons[1]}'])`));
   const workflow = await readFile(new URL("../../.github/workflows/weather-daily.yml", import.meta.url), "utf8");
   assert.match(workflow, /group: weather-publication\s+cancel-in-progress: false\s+queue: max/);
 });
@@ -570,4 +570,21 @@ test("an unavailable target Run leaves the next occurrence eligible", async () =
   const result = await tick(env, at("03:35"), { fetcher: network.fetcher, now: () => at("03:35") });
   assert.equal(result.status, "DISPATCH_ACCEPTED");
   assert.equal(result.request_id, "worker-20261123-0900-0335");
+});
+
+
+test("airport schedule uses the existing dispatch token and does not alter the sector route", async () => {
+  const calls = [];
+  const fetcher = async (url, options) => {
+    calls.push([url, JSON.parse(options.body), options.headers.Authorization]);
+    return json(receipt());
+  };
+  assert.deepEqual(await airportTick(env, at("15:00"), { fetcher }), { status: "DISABLED" });
+  assert.equal(calls.length, 0);
+  const enabled = { ...env, AIRPORT_FORECAST_ENABLED: "true" };
+  assert.equal((await airportTick(enabled, at("15:00") + 1234, { fetcher })).status, "DISPATCH_ACCEPTED");
+  assert.deepEqual(calls, [["https://api.github.com/repos/Example/kyushu-weather/actions/workflows/airport-forecast.yml/dispatches",
+    { ref: "main", return_run_details: true, inputs: { scheduled_for: "2026-11-23T06:00:00.000Z", publish: "true" } },
+    "Bearer test-secret-only"]]);
+  await assert.rejects(airportTick(enabled, at("15:01"), { fetcher }), /INVALID_OCCURRENCE/);
 });
