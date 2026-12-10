@@ -29,7 +29,8 @@ const historyRun = (requestClock = "0315", created = "03:15", id = 1, overrides 
   display_title: `weather-worker/2026-11-23/0900/worker-20261123-0900-${requestClock}`, ...overrides,
 });
 
-function mock({ status = pending(), active, recent = [], historyTotal, dispatch, afterHistory, historyHeaders, activeRun = { id: 11 }, activeJobs } = {}) {
+function mock({ status = pending(), active, recent = [], historyTotal, dispatch, afterHistory, historyHeaders, activeRun = { id: 11 }, activeJobs,
+  queuedTotal = 1, otherActive } = {}) {
   const calls = [];
   const fetcher = async (url, options = {}) => {
     calls.push({ url, options });
@@ -58,7 +59,9 @@ function mock({ status = pending(), active, recent = [], historyTotal, dispatch,
     const state = parsed.searchParams.get("status");
     if (state) {
       assert.equal(parsed.searchParams.get("per_page"), "1");
-      return json({ total_count: state === active ? 1 : 0, workflow_runs: state === active ? [activeRun] : [] });
+      const matches = state === active || state === otherActive;
+      return json({ total_count: matches ? (state === "queued" ? queuedTotal : 1) : 0,
+        workflow_runs: matches ? [activeRun] : [] });
     }
     assert.equal(parsed.searchParams.get("event"), "workflow_dispatch");
     assert.equal(parsed.searchParams.get("created"), ">=2026-11-22T15:00:00.000Z");
@@ -162,26 +165,36 @@ test("all active states including old approval waits stop dispatch", async () =>
   }
 });
 
-test("prior-JST-day queued workflow with no jobs reports its run and does not dispatch", async () => {
-  const activeRun = { id: 11, status: "queued", created_at: "2026-11-22T14:59:59Z" };
+test("one prior-JST-day first-attempt queued workflow with no jobs does not prevent dispatch", async () => {
+  const activeRun = { id: 11, status: "queued", run_attempt: 1, created_at: "2026-11-22T14:59:59Z" };
   const network = mock({ active: "queued", activeRun, activeJobs: { total_count: 0, jobs: [] } });
   const result = await tick(env, at("03:15"), { fetcher: network.fetcher, now: () => at("03:15") });
-  assert.equal(result.status, "STALE_QUEUED");
-  assert.equal(result.blocking_run_id, 11);
-  assert.equal(result.blocking_run_url, "https://github.com/Example/kyushu-weather/actions/runs/11");
-  assert.equal(network.posts().length, 0);
-  // Once GitHub no longer lists the old queue entry, use the existing dispatch path.
-  const cleared = mock();
-  assert.equal((await tick(env, at("03:15"), { fetcher: cleared.fetcher, now: () => at("03:15") })).status,
-    "DISPATCH_ACCEPTED");
-  assert.equal(cleared.posts().length, 1);
+  assert.equal(result.status, "DISPATCH_ACCEPTED");
+  assert.deepEqual(result.ignored_stale_run, {
+    id: 11, created_at: activeRun.created_at,
+    url: "https://github.com/Example/kyushu-weather/actions/runs/11",
+  });
+  assert.equal(network.posts().length, 1);
+  assert.match(network.posts()[0].url, /\/dispatches$/);
+});
+
+test("an unexamined queue entry or another running workflow still blocks dispatch", async () => {
+  const activeRun = { id: 11, status: "queued", run_attempt: 1, created_at: "2026-11-22T14:59:59Z" };
+  for (const config of [{ queuedTotal: 2 }, { otherActive: "in_progress" }]) {
+    const network = mock({ active: "queued", activeRun, activeJobs: { total_count: 0, jobs: [] }, ...config });
+    const result = await tick(env, at("03:15"), { fetcher: network.fetcher, now: () => at("03:15") });
+    assert.equal(result.status, "IN_FLIGHT");
+    assert.equal(network.posts().length, 0);
+  }
 });
 
 test("same JST day, running or unverified queued jobs do not qualify as stale", async () => {
-  const old = { id: 11, status: "queued", created_at: "2026-11-22T14:59:59Z" };
+  const old = { id: 11, status: "queued", run_attempt: 1, created_at: "2026-11-22T14:59:59Z" };
   for (const [active, activeRun, activeJobs] of [
     ["queued", { ...old, created_at: "2026-11-22T15:00:00Z" }, undefined],
     ["in_progress", { ...old, status: "in_progress" }, undefined],
+    ["queued", { ...old, run_attempt: 2 }, undefined],
+    ["queued", { ...old, run_attempt: undefined }, undefined],
     ["queued", old, { total_count: 1, jobs: [{ id: 22, status: "in_progress" }] }],
     ["queued", old, { total_count: 0 }],
   ]) {
@@ -539,12 +552,13 @@ test("06:15 midnight rollover after the first POST blocks the second edition", a
 
 test("06:15 maximum paginated GET retries and two POSTs fit the 50 subrequest budget", async () => {
   const recent = Array.from({ length: 300 }, (_, i) => historyRun("0015", "00:15", i + 1));
-  const network = mock({ recent });
+  const activeRun = { id: 11, status: "queued", run_attempt: 1, created_at: "2026-11-22T14:59:59Z" };
+  const network = mock({ recent, active: "queued", activeRun, activeJobs: { total_count: 0, jobs: [] } });
   const attempts = new Map();
   let requests = 0;
   const fetcher = (url, options) => {
     requests++;
-    if (url !== env.STATUS_URL && options.method !== "POST") {
+    if (url !== env.STATUS_URL && options.method !== "POST" && !url.includes("/actions/runs/11/jobs")) {
       const attempt = (attempts.get(url) ?? 0) + 1;
       attempts.set(url, attempt);
       if (attempt < 3) return new Response(null, { status: 503 });
@@ -553,7 +567,7 @@ test("06:15 maximum paginated GET retries and two POSTs fit the 50 subrequest bu
   };
   const result = await tick(env, at("06:15"), { fetcher, now: () => at("06:15"), sleep: async () => {} });
   assert.ok(result.results.every(r => r.status === "DISPATCH_ACCEPTED"));
-  assert.equal(requests, 48);
+  assert.equal(requests, 49);
 });
 
 test("old-schedule history is readable during rollout but cannot trigger a new request", async () => {
