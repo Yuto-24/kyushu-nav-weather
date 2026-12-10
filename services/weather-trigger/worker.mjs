@@ -290,6 +290,8 @@ export async function tick(env, scheduledTime, { fetcher = fetch, now = Date.now
               jobs.value.jobs.length === 0 && !/rel="next"/.test(jobs.response.headers.get("link") || "")) {
             ignoredStaleRun = { id: run.id, created_at: run.created_at,
               url: `https://github.com/${config.repository}/actions/runs/${run.id}` };
+            // Keep the evidence in scheduled()'s final log even if a later step throws.
+            diagnose({ stage: "ignored_stale_queue", ...ignoredStaleRun });
             continue;
           }
         }
