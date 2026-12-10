@@ -243,8 +243,10 @@ export async function tick(env, scheduledTime, { fetcher = fetch, now = Date.now
   sleep = ms => new Promise(resolve => setTimeout(resolve, ms)) } = {}) {
   const config = configuration(env);
   const targets = occurrence(scheduledTime, now());
+  let ignoredStaleRun;
   const result = (target, status) => ({ status, publication: "NOT_VERIFIED", target_date: target.targetDate,
-    slot: target.slot, request_id: target.requestId });
+    slot: target.slot, request_id: target.requestId,
+    ...(ignoredStaleRun ? { ignored_stale_run: ignoredStaleRun } : {}) });
   const results = [];
   const finish = () => targets.length === 1 ? results[0] : {
     status: results.some(item => item.status === "UNKNOWN") ? "UNKNOWN" : "CHECKED_SLOTS",
@@ -272,28 +274,29 @@ export async function tick(env, scheduledTime, { fetcher = fetch, now = Date.now
       Array.isArray(value.workflow_runs), "UNKNOWN_ACTIONS");
     if (value.total_count > 0) {
       const run = value.workflow_runs[0];
-      // Keep the admission gate closed. A stale queue entry is diagnostic
-      // evidence, not permission to cancel or to submit another run.
-      let stalled = null;
-      if (active === "queued" && value.workflow_runs.length === 1 && plain(run) &&
-          run.status === "queued" && Number.isSafeInteger(run.id) && run.id > 0 &&
+      // Only bypass a single, verified prior-day entry on its first attempt.
+      // Do not ignore other queued entries or cancel any workflow runs.
+      if (active === "queued" && value.total_count === 1 && value.workflow_runs.length === 1 &&
+          !/rel="next"/.test(response.response.headers.get("link") || "") && plain(run) &&
+          run.status === "queued" && run.run_attempt === 1 && Number.isSafeInteger(run.id) && run.id > 0 &&
           typeof run.created_at === "string" &&
           /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$/.test(run.created_at)) {
         const created = Date.parse(run.created_at);
         if (Number.isFinite(created) && jstDate(created) < targets[0].targetDate) {
           const jobsURL = `https://api.github.com/repos/${config.repository}/actions/runs/${run.id}/jobs?per_page=1`;
-          const jobs = await historyRequest("github_queued_jobs", jobsURL, fetcher, diagnose,
-            headers, 64 * 1024, sleep);
+          // One attempt leaves room for the two publication requests within the subrequest budget.
+          const jobs = await request("github_queued_jobs", jobsURL, fetcher, diagnose, { headers }, 64 * 1024);
           if (plain(jobs.value) && jobs.value.total_count === 0 && Array.isArray(jobs.value.jobs) &&
               jobs.value.jobs.length === 0 && !/rel="next"/.test(jobs.response.headers.get("link") || "")) {
-            stalled = { blocking_run_id: run.id, blocking_run_created_at: run.created_at,
-              blocking_run_url: `https://github.com/${config.repository}/actions/runs/${run.id}` };
+            ignoredStaleRun = { id: run.id, created_at: run.created_at,
+              url: `https://github.com/${config.repository}/actions/runs/${run.id}` };
+            // Keep the evidence in scheduled()'s final log even if a later step throws.
+            diagnose({ stage: "ignored_stale_queue", ...ignoredStaleRun });
+            continue;
           }
         }
       }
-      results.push(...needed.map(target => stalled
-        ? { ...result(target, "STALE_QUEUED"), ...stalled }
-        : result(target, "IN_FLIGHT")));
+      results.push(...needed.map(target => result(target, "IN_FLIGHT")));
       return finish();
     }
     requireThat(value.workflow_runs.length === 0 && !/rel="next"/.test(response.response.headers.get("link") || ""),
