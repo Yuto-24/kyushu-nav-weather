@@ -178,6 +178,39 @@ test("one prior-JST-day first-attempt queued workflow with no jobs does not prev
   assert.match(network.posts()[0].url, /\/dispatches$/);
 });
 
+test("a verified ignored queue entry remains in diagnostics after history retries are exhausted", async () => {
+  const activeRun = { id: 11, status: "queued", run_attempt: 1, created_at: "2026-11-22T14:59:59Z" };
+  const network = mock({ active: "queued", activeRun, activeJobs: { total_count: 0, jobs: [] } });
+  const diagnostics = [];
+  const fetcher = (url, options) => new URL(url).searchParams.get("event") === "workflow_dispatch"
+    ? new Response(null, { status: 503 })
+    : network.fetcher(url, options);
+  await assert.rejects(tick(env, at("03:15"), {
+    fetcher, now: () => at("03:15"), sleep: async () => {}, diagnose: row => diagnostics.push(row),
+  }), /GITHUB_RECENT_HTTP_503/);
+  assert.deepEqual(diagnostics.find(row => row.stage === "ignored_stale_queue"), {
+    stage: "ignored_stale_queue", id: 11, created_at: activeRun.created_at,
+    url: "https://github.com/Example/kyushu-weather/actions/runs/11",
+  });
+  assert.equal(diagnostics.filter(row => row.stage === "github_recent").length, 3);
+  assert.equal(network.posts().length, 0);
+});
+
+test("a failed single-edition request preserves the ignored run in log diagnostics", async () => {
+  const activeRun = { id: 11, status: "queued", run_attempt: 1, created_at: "2026-11-22T14:59:59Z" };
+  const network = mock({ active: "queued", activeRun, activeJobs: { total_count: 0, jobs: [] },
+    dispatch: () => new Response(null, { status: 403 }) });
+  const diagnostics = [];
+  await assert.rejects(tick(env, at("03:15"), {
+    fetcher: network.fetcher, now: () => at("03:15"), diagnose: row => diagnostics.push(row),
+  }), /DISPATCH_HTTP_403/);
+  assert.deepEqual(diagnostics.find(row => row.stage === "ignored_stale_queue"), {
+    stage: "ignored_stale_queue", id: 11, created_at: activeRun.created_at,
+    url: "https://github.com/Example/kyushu-weather/actions/runs/11",
+  });
+  assert.equal(network.posts().length, 1);
+});
+
 test("an unexamined queue entry or another running workflow still blocks dispatch", async () => {
   const activeRun = { id: 11, status: "queued", run_attempt: 1, created_at: "2026-11-22T14:59:59Z" };
   for (const config of [{ queuedTotal: 2 }, { otherActive: "in_progress" }]) {
