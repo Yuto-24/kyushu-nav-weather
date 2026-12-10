@@ -192,7 +192,8 @@ def duplicate_worker(plan: JobPlan, runs: list[dict]) -> bool:
                and run.get("display_title") == expected for run in runs)
 
 
-def worker_history(repository: str, target_date: str, *, token: str) -> list[dict]:
+def worker_history(repository: str, target_date: str, *, token: str,
+                   workflow: str = "weather-daily.yml") -> list[dict]:
     """Read a complete bounded day; partial or shifting pages cannot admit work."""
     start = instant(target_date + "T00:00:00+09:00").astimezone(timezone.utc)
     runs, ids = [], set()
@@ -201,7 +202,7 @@ def worker_history(repository: str, target_date: str, *, token: str) -> list[dic
         query = urlencode({"event": "workflow_dispatch", "branch": "main",
                            "created": ">=" + start.isoformat().replace("+00:00", "Z"),
                            "per_page": 30, "page": page})
-        history = github_get(repository, "actions/workflows/weather-daily.yml/runs?" + query, token=token)
+        history = github_get(repository, f"actions/workflows/{workflow}/runs?" + query, token=token)
         count, batch = history.get("total_count"), history.get("workflow_runs")
         if total is None:
             total = count

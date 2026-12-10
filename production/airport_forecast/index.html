@@ -1,0 +1,88 @@
+<!doctype html><html lang="ja"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>九州 空港予報</title>
+<style>
+:root{font:16px/1.45 system-ui,"Yu Gothic",sans-serif;color:#172937;background:#f1f5f8;--line:#d6e0e8;--navy:#124d6f}
+*{box-sizing:border-box}body{margin:0}main{max-width:69rem;margin:auto;padding:clamp(.75rem,3vw,2rem)}
+header{display:flex;gap:.75rem;justify-content:space-between;align-items:center;flex-wrap:wrap}h1{font-size:clamp(1.45rem,4vw,2.2rem);margin:0}
+.badge{background:#fff0c4;color:#603800;padding:.25rem .6rem;border-radius:.3rem;font-size:.875rem;font-weight:700}
+p{margin:.6rem 0;color:#435562;font-size:.9rem}
+.wrap{overflow:auto;border:1px solid var(--line);border-radius:.5rem;background:white}table{border-spacing:0;width:100%;min-width:46rem;font-variant-numeric:tabular-nums}th,td{border-bottom:1px solid var(--line);border-right:1px solid var(--line);padding:0}
+tr:last-child>*{border-bottom:0}tr>*:last-child{border-right:0}
+thead th{font:700 .9rem ui-monospace,monospace;background:#e9f1f7;padding:.65rem .25rem;text-align:center}
+thead th:first-child,tbody th{position:sticky;left:0;z-index:1;text-align:left;white-space:nowrap;padding:.45rem .6rem}
+thead th:first-child{z-index:2;font-family:inherit}tbody th{background:#f7fafc;font:750 1rem ui-monospace,monospace}
+tbody th small{display:block;font:500 .875rem system-ui,sans-serif;color:#435562}
+.cell{display:grid;width:100%;min-height:2.65rem;gap:.15rem;place-content:center;justify-items:center;border:0;background:white;color:inherit;cursor:pointer;font:600 .91rem ui-monospace,monospace;white-space:nowrap}
+.cell:hover,.cell:focus-visible{background:#e0effa;color:#103f5c}.cell:focus-visible{outline:2px solid var(--navy);outline-offset:-3px}
+.cell span+span{color:#435562;font-weight:450}.cell.copied{background:#dff3e7;color:#14502d}
+output{display:block;min-height:1.4em;color:var(--navy);font-size:.9rem;margin:.6rem 0}
+textarea{width:100%;max-width:18rem;padding:.45rem;border:1px solid var(--line);font:1rem ui-monospace,monospace}
+
+.modes{display:flex;gap:.4rem;margin:.75rem 0}.modes button{min-height:2.55rem;padding:.35rem .7rem;border:1px solid var(--line);border-radius:.35rem;color:inherit;background:white;cursor:pointer;font:inherit}.modes button[aria-pressed="true"]{background:var(--navy);color:white}
+.cell{font-size:1.06rem;color:#123d56}.wrap.detail table{min-width:61rem}.wrap.detail .cell{font-size:.85rem;line-height:1.35;min-height:5rem;padding:.5rem .35rem;text-align:left;justify-items:start;white-space:pre}
+.wrap.detail .cell span{color:#253f50;font-weight:550}
+
+tbody tr:has(.cell:is(:hover,:focus-visible)) .cell:not(:is(:hover,:focus-visible)),tbody tr:has(.cell:is(:hover,:focus-visible)) th{background:#ecf5fc}
+table:has(tbody td:nth-child(2) .cell:is(:hover,:focus-visible)) tr > td:nth-child(2) .cell:not(:is(:hover,:focus-visible)),table:has(tbody td:nth-child(2) .cell:is(:hover,:focus-visible)) thead th:nth-child(2){background:#ecf5fc}
+table:has(tbody td:nth-child(3) .cell:is(:hover,:focus-visible)) tr > td:nth-child(3) .cell:not(:is(:hover,:focus-visible)),table:has(tbody td:nth-child(3) .cell:is(:hover,:focus-visible)) thead th:nth-child(3){background:#ecf5fc}
+table:has(tbody td:nth-child(4) .cell:is(:hover,:focus-visible)) tr > td:nth-child(4) .cell:not(:is(:hover,:focus-visible)),table:has(tbody td:nth-child(4) .cell:is(:hover,:focus-visible)) thead th:nth-child(4){background:#ecf5fc}
+table:has(tbody td:nth-child(5) .cell:is(:hover,:focus-visible)) tr > td:nth-child(5) .cell:not(:is(:hover,:focus-visible)),table:has(tbody td:nth-child(5) .cell:is(:hover,:focus-visible)) thead th:nth-child(5){background:#ecf5fc}
+table:has(tbody td:nth-child(6) .cell:is(:hover,:focus-visible)) tr > td:nth-child(6) .cell:not(:is(:hover,:focus-visible)),table:has(tbody td:nth-child(6) .cell:is(:hover,:focus-visible)) thead th:nth-child(6){background:#ecf5fc}
+table:has(tbody td:nth-child(7) .cell:is(:hover,:focus-visible)) tr > td:nth-child(7) .cell:not(:is(:hover,:focus-visible)),table:has(tbody td:nth-child(7) .cell:is(:hover,:focus-visible)) thead th:nth-child(7){background:#ecf5fc}
+table:has(tbody td:nth-child(8) .cell:is(:hover,:focus-visible)) tr > td:nth-child(8) .cell:not(:is(:hover,:focus-visible)),table:has(tbody td:nth-child(8) .cell:is(:hover,:focus-visible)) thead th:nth-child(8){background:#ecf5fc}
+table:has(tbody td:nth-child(9) .cell:is(:hover,:focus-visible)) tr > td:nth-child(9) .cell:not(:is(:hover,:focus-visible)),table:has(tbody td:nth-child(9) .cell:is(:hover,:focus-visible)) thead th:nth-child(9){background:#ecf5fc}
+table:has(tbody td:nth-child(10) .cell:is(:hover,:focus-visible)) tr > td:nth-child(10) .cell:not(:is(:hover,:focus-visible)),table:has(tbody td:nth-child(10) .cell:is(:hover,:focus-visible)) thead th:nth-child(10){background:#ecf5fc}
+
+.wrap table{min-width:61rem}.cell{font-size:.85rem;line-height:1.35;min-height:5rem;padding:.5rem .35rem;text-align:left;justify-items:start;white-space:pre}.cell span{color:#253f50;font-weight:550}.cell:disabled{cursor:default;color:#435562}
+</style>
+<body><main>
+<header><h1>九州 空港予報</h1></header>
+<p id="help">セルを押すと5行でコピー。WINDは磁方位。</p>
+<p id="provenance" role="status"></p>
+<div class="wrap" id="wrap" role="region" aria-label="空港別・時刻別の予報" tabindex="0"><table aria-describedby="help"><thead><tr id="times"><th scope="col">空港 (JST)</th></tr></thead><tbody id="rows"></tbody></table></div>
+<output id="status" role="status" aria-live="polite"></output><textarea id="fallback" readonly hidden rows="5" aria-label="手動コピー用"></textarea></main>
+<script>
+"use strict";
+const airports=[["RJFM","宮崎"],["RJFK","鹿児島"],["RJFU","長崎"],["RJFT","熊本"],["RJFG","種子島"],["RJFO","大分"],["RJFS","佐賀"]];
+const $=id=>document.getElementById(id), newEl=tag=>document.createElement(tag);
+const hours=Array.from({length:9},(_,i)=>String(i+9).padStart(2,"0")+"00");
+const jstDay=now=>new Intl.DateTimeFormat("sv-SE",{timeZone:"Asia/Tokyo",year:"numeric",month:"2-digit",day:"2-digit"}).format(now);
+const jstHour=now=>Number(new Intl.DateTimeFormat("en-GB",{timeZone:"Asia/Tokyo",hour:"2-digit",hourCycle:"h23"}).format(now));
+const targetDate=(now=new Date())=>jstDay(new Date(now.getTime()+(jstHour(now)>=15?86400000:0)));
+function validate(p,date){
+ const key=(a,h)=>a+":"+h, expected=new Set(airports.flatMap(([a])=>hours.map(h=>key(a,h))));
+ if(!p||p.date_jst!==date||!Array.isArray(p.forecasts)||p.forecasts.length>expected.size)throw Error("当日分の予報は未取得です。");
+ const forecasts=new Map();
+ for(const record of p.forecasts){const {airport,time,rwy,wind,temp,qnh,model_run_utc}=record,k=key(airport,time);
+  if(!expected.delete(k)||typeof model_run_utc!=="string"||!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/.test(model_run_utc)||!Number.isFinite(Date.parse(model_run_utc))||!(typeof rwy==="string"&&/^(0[1-9]|[12][0-9]|3[0-6])$/.test(rwy))||typeof wind!=="string"||!/^\d{5}$/.test(wind)||Number(wind.slice(0,3))>360||!Number.isInteger(temp)||typeof qnh!=="string"||!/^\d{4}$/.test(qnh))throw Error("予報データの形式を確認できません。");
+  forecasts.set(k,[airport,rwy,wind,String(temp),qnh,model_run_utc]);
+ }
+ return forecasts;
+}
+let last=null;
+async function copy(btn,d,h){const value=d.slice(0,5).join("\n"),fb=$("fallback");fb.hidden=true;let ok=false;try{if(navigator.clipboard){await navigator.clipboard.writeText(value);ok=true;}}catch(_){}if(!ok){fb.hidden=false;fb.value=value;fb.focus();fb.select();try{ok=document.execCommand("copy");}catch(_){}}if(ok){if(last)last.classList.remove("copied");btn.classList.add("copied");last=btn;fb.hidden=true;}$("status").textContent=ok?d[0]+" "+h+" をコピーしました":"コピー内容を選択しました。手動でコピーしてください。";}
+for(const h of hours){const th=newEl("th");th.scope="col";th.textContent=h;$("times").append(th);}
+function render(forecasts,date){
+ const body=$("rows");body.replaceChildren();last=null;
+ for(const [airport,name] of airports){
+  const tr=newEl("tr"),th=newEl("th"),nameEl=newEl("small");th.scope="row";th.textContent=airport;nameEl.textContent=name;th.append(nameEl);tr.append(th);
+  for(const h of hours){
+   const d=forecasts?.get(airport+":"+h),td=newEl("td"),btn=newEl("button");btn.type="button";btn.className="cell";
+   btn.disabled=!d||d[1]===null;btn.setAttribute("aria-label",airport+" "+h+" JST"+(btn.disabled?"、コピー不可":"の予報をコピー"));
+   if(d){btn.title="MSM初期時刻 "+d[5];const lines=["RWY : "+(d[1]??"—"),"WIND: "+d[2].slice(0,3)+"/"+d[2].slice(3),"TEMP: "+d[3],"QNH : "+d[4]];for(const [i,line] of lines.entries()){const span=newEl("span");span.id=airport+"-"+h+"-"+i;span.textContent=line;btn.append(span);}btn.setAttribute("aria-describedby",lines.map((_,i)=>airport+"-"+h+"-"+i).join(" "));}
+   else btn.textContent="—";
+   btn.addEventListener("click",()=>{if(!d||d[1]===null)return;if(date!==targetDate()) {render(null,null);$("provenance").textContent="日付が変わりました。ページを再読み込みしてください。";return;}copy(btn,d,h);});td.append(btn);tr.append(td);
+  }
+  body.append(tr);
+ }
+}
+async function load(){
+ const date=targetDate();
+ try{const res=await fetch("./latest.json",{cache:"no-cache"});if(!res.ok)throw Error("当日分の予報は未取得です。");
+  const payload=await res.json();const forecasts=validate(payload,date);if(targetDate()!==date)throw Error("日付が変わりました。ページを再読み込みしてください。");
+  render(forecasts,date);$("provenance").textContent=date+"（予報対象日）"+(forecasts.size<63?" / 一部未取得":"");
+ }catch(e){$("provenance").textContent=e.message?.startsWith("日付が")?e.message:"当日分の予報は表示できません。";}
+}
+render(null,null);load();
+</script>
+</body>
+</html>

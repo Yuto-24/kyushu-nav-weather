@@ -36,6 +36,8 @@ HEADERS = """/*
   Cache-Control: no-store
 /bootstrap/manifest.json
   Cache-Control: no-store
+/airports/*
+  Cache-Control: no-store
 /latest/*
   Cache-Control: no-store
 /releases/*
@@ -77,7 +79,7 @@ def build_pages(manifest_paths, output_dir: Path, *, previous_dir: Path | None =
                 automatic_updates_enabled: bool = True, now: datetime | None = None,
                 allow_empty_origin: bool = False, initialize_empty: bool = False,
                 refresh_targets: dict[Path, tuple[str, str]] | None = None,
-                force_republish: bool = False) -> dict:
+                force_republish: bool = False, airport_files: dict | None = None) -> dict:
     """Assemble both slots and immutable assets; commit only after complete QA.
 
     Missing/failed generation is represented by omitting that slot's manifest.
@@ -106,6 +108,11 @@ def build_pages(manifest_paths, output_dir: Path, *, previous_dir: Path | None =
         snapshot = pages.local_snapshot(previous_dir, now=now) if previous_dir else None
         pointers = dict(snapshot.pointers) if snapshot else {}
         files = {key: value for key, value in snapshot.files.items() if key != "status.json"} if snapshot else {}
+        previous_airports = {path: files[path] for path in pages.AIRPORT_FILES if path in files}
+        if airport_files is None:
+            airport_files = previous_airports
+        pages.require(not airport_files or set(airport_files) == set(pages.AIRPORT_FILES),
+                      "Incomplete airport forecast candidate")
         original_slots = set(pointers)
         updated, seeded, duplicates = [], [], []
         rejected = {}
@@ -150,10 +157,11 @@ def build_pages(manifest_paths, output_dir: Path, *, previous_dir: Path | None =
             reachable.add(pointer["manifest"]["path"])
             reachable.update(record["path"] for record in pointer["files"].values())
         files = {path: files[path] for path in sorted(reachable)}
+        files.update(airport_files)
         pages.require(sum(map(len, files.values())) <= pages.MAX_SNAPSHOT_BYTES, "Candidate exceeds its byte bound")
         frontend = _frontend(pointers, automatic_updates_enabled=automatic_updates_enabled)
         status = pages.status_for(pointers, files, now=now,
-                                  frontend_hashes={path: pages.common.sha256(body) for path, body in sorted(frontend.items())})
+                                  airport_files=airport_files, frontend_hashes={path: pages.common.sha256(body) for path, body in sorted(frontend.items())})
         files.update(frontend)
         files["status.json"] = pages.common.json_bytes(status)
         staging = work / "site"
