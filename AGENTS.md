@@ -23,4 +23,6 @@ This file contains the required rules to read before starting and links to the d
 | Writing PRs, issues, comments, or reports | [Writing standard and submission checklist](docs/writing-style.md) |
 | Checking or updating reusable knowledge | [Knowledge index](docs/knowledge/INDEX.md), [recording procedure](docs/knowledge/README.md) |
 
-When specifications and implementation differ, follow existing code conventions and call out each discrepancy in the final report. Do not change specifications without approval.
+When a repository's documentation and its existing code disagree, follow the conventions used in the existing code, and in your final reply point out each inconsistency you found between the documentation and the code.
+
+Do not change specifications without approval.
