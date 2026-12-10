@@ -347,7 +347,7 @@ export async function airportTick(env, scheduledTime, { fetcher = fetch, diagnos
       "User-Agent": "Kyushu-weather-trigger",
       "X-GitHub-Api-Version": API_VERSION, "Content-Type": "application/json" },
     body: JSON.stringify({ ref: env.GITHUB_BRANCH, return_run_details: true,
-      inputs: { scheduled_for: slot.toISOString(), publish: "true" } }),
+      inputs: { scheduled_for: slot.toISOString(), request_id: slot.toISOString(), publish: "true" } }),
   });
   return { status: "DISPATCH_ACCEPTED", ...dispatchReceipt(receipt.value, config.repository) };
 }

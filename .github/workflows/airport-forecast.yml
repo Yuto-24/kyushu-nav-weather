@@ -1,10 +1,16 @@
 name: airport-forecast
+run-name: >-
+  ${{ inputs.request_id != '' && format('airport-worker/{0}', inputs.request_id)
+      || format('airport-manual/{0}', github.run_id) }}
 on:
   workflow_dispatch:
     inputs:
       scheduled_for:
         description: 'UTC occurrence timestamp for the 20-minute forecast refresh'
         required: true
+        type: string
+      request_id:
+        description: 'Only the external Worker supplies this occurrence ID'
         type: string
       publish:
         description: 'Deploy a changed, verified airport forecast'
@@ -13,6 +19,7 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 # A Pages deployment replaces the entire site, not just /airports/.
 concurrency:
@@ -39,12 +46,22 @@ jobs:
           cache-dependency-path: |
             production/requirements-weather.txt
             production/requirements-renderer.txt
+      - name: Reject repeated airport Worker occurrences
+        id: occurrence
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          AIRPORT_REQUEST_ID: ${{ inputs.request_id }}
+        run: >-
+          python -m production.airport_forecast.job prepare --scheduled-for "$SCHEDULED_FOR"
+          --github-output "$GITHUB_OUTPUT"
       - name: Install the existing weather runtime and Tesseract
+        if: steps.occurrence.outputs.skip == 'false'
         run: |
           sudo apt-get update
           sudo apt-get install -y tesseract-ocr
           python -m pip install -r production/requirements-weather.txt -r production/requirements-renderer.txt
       - name: Generate a complete Pages candidate
+        if: steps.occurrence.outputs.skip == 'false'
         id: build
         run: |
           python -m production.airport_forecast.job build --origin "$WEATHER_ORIGIN" \

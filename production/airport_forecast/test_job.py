@@ -1,8 +1,11 @@
 from datetime import datetime, timedelta
 from unittest import TestCase
+from unittest.mock import patch
+
+from production.actions_job import JobError
 
 from .forecast import UTC, hours, make_payload
-from .job import acquire
+from .job import acquire, skip_worker_occurrence
 from .refresh_candidate import target_date
 
 
@@ -40,3 +43,47 @@ class AcquisitionTest(TestCase):
         self.assertEqual(second, payload)
         self.assertEqual(new_files, files)
         self.assertTrue(all(url.rsplit("/", 1)[-1] not in files for url in attempted))
+
+
+class WorkerOccurrenceTest(TestCase):
+    when = datetime(2026, 12, 10, 15, 0, tzinfo=UTC)
+    request_id = "2026-12-10T15:00:00.000Z"
+    title = f"airport-worker/{request_id}"
+    current_run = {"id": 102, "head_branch": "main", "event": "workflow_dispatch",
+           "run_attempt": 1, "display_title": title}
+
+    def decide(self, request_id=None):
+        return skip_worker_occurrence(self.when, self.request_id if request_id is None else request_id,
+                                      repository="Example/repo", run_id=102, token="test")
+
+    def test_first_worker_run_and_an_unrelated_manual_run(self):
+        with patch("production.airport_forecast.job.github_get", return_value=self.current_run), \
+             patch("production.airport_forecast.job.worker_history", return_value=[
+                 self.current_run, {"id": 101, "display_title": "airport-manual/101"},
+                 {"id": 103, "display_title": self.title}]) as history:
+            self.assertFalse(self.decide())
+            history.assert_called_once_with("Example/repo", "2026-12-11", token="test",
+                                            workflow="airport-forecast.yml")
+
+    def test_second_worker_run_is_skipped(self):
+        with patch("production.airport_forecast.job.github_get", return_value=self.current_run), \
+             patch("production.airport_forecast.job.worker_history", return_value=[
+                 self.current_run, {"id": 101, "display_title": self.title}]):
+            self.assertTrue(self.decide())
+
+    def test_rerun_skips_and_manual_remains_available(self):
+        with patch("production.airport_forecast.job.github_get", return_value={**self.current_run, "run_attempt": 2}) as api, \
+             patch("production.airport_forecast.job.worker_history") as history:
+            self.assertTrue(self.decide())
+            self.assertFalse(self.decide(""))
+            api.assert_called_once()
+            history.assert_not_called()
+
+    def test_unverified_history_or_different_request_id_stops(self):
+        with patch("production.airport_forecast.job.github_get", return_value=self.current_run) as api, \
+             patch("production.airport_forecast.job.worker_history", return_value=[]):
+            with self.assertRaisesRegex(JobError, "must match"):
+                self.decide("2026-12-10T14:40:00.000Z")
+            api.assert_not_called()
+            with self.assertRaisesRegex(JobError, "absent from request history"):
+                self.decide()

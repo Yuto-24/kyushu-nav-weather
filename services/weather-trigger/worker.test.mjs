@@ -584,7 +584,7 @@ test("airport schedule uses the existing dispatch token and does not alter the s
   const enabled = { ...env, AIRPORT_FORECAST_ENABLED: "true" };
   assert.equal((await airportTick(enabled, at("15:00") + 1234, { fetcher })).status, "DISPATCH_ACCEPTED");
   assert.deepEqual(calls, [["https://api.github.com/repos/Example/kyushu-weather/actions/workflows/airport-forecast.yml/dispatches",
-    { ref: "main", return_run_details: true, inputs: { scheduled_for: "2026-11-23T06:00:00.000Z", publish: "true" } },
+    { ref: "main", return_run_details: true, inputs: { scheduled_for: "2026-11-23T06:00:00.000Z", request_id: "2026-11-23T06:00:00.000Z", publish: "true" } },
     "Bearer test-secret-only"]]);
   await assert.rejects(airportTick(enabled, at("15:01"), { fetcher }), /INVALID_OCCURRENCE/);
 });

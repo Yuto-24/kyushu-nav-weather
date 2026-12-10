@@ -2,6 +2,7 @@
 from argparse import ArgumentParser
 from datetime import datetime, timedelta
 import json
+import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from time import monotonic
@@ -9,7 +10,7 @@ from urllib.error import HTTPError, URLError
 
 from production import pages_publication as pages
 from production.build_pages import build_pages
-from production.actions_job import output_values
+from production.actions_job import JST, JobError, github_get, output_values, worker_history
 from production.weather_fetch import _download
 from .forecast import UTC, hours, surface_urls, merge_payloads
 from .refresh_candidate import CHECK_MINUTES, refresh, target_date
@@ -98,12 +99,33 @@ def assemble(origin, output, instant, *, acquire_surface=acquire, refresh_inputs
                 "chart_errors": chart_errors, "source_errors": source_errors}
 
 
+def skip_worker_occurrence(instant, request_id, *, repository, run_id, token):
+    if not request_id:
+        return False
+    if request_id != instant.astimezone(UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z"):
+        raise JobError("Airport Worker request ID must match its UTC occurrence")
+    title = f"airport-worker/{request_id}"
+    current = github_get(repository, f"actions/runs/{run_id}", token=token)
+    attempt = current.get("run_attempt")
+    if (run_id <= 0 or current.get("id") != run_id or current.get("head_branch") != "main"
+            or current.get("event") != "workflow_dispatch" or current.get("display_title") != title
+            or type(attempt) is not int or attempt < 1):
+        raise JobError("Airport Worker run identity could not be verified")
+    if attempt > 1:
+        return True
+    runs = worker_history(repository, instant.astimezone(JST).date().isoformat(), token=token,
+                          workflow="airport-forecast.yml")
+    if not any(run["id"] == run_id and run["display_title"] == title for run in runs):
+        raise JobError("Current airport Worker run is absent from request history")
+    return any(run["id"] < run_id and run["display_title"] == title for run in runs)
+
+
 def main():
     parser = ArgumentParser(description=__doc__)
-    parser.add_argument("operation", choices=("build", "predeploy"))
-    parser.add_argument("--origin", required=True)
-    parser.add_argument("--output", type=Path, required=True)
-    parser.add_argument("--report", type=Path, required=True)
+    parser.add_argument("operation", choices=("prepare", "build", "predeploy"))
+    parser.add_argument("--origin")
+    parser.add_argument("--output", type=Path)
+    parser.add_argument("--report", type=Path)
     parser.add_argument("--scheduled-for", type=datetime.fromisoformat, required=True)
     parser.add_argument("--github-output")
     args = parser.parse_args()
@@ -112,6 +134,16 @@ def main():
     if (instant.utcoffset() is None or instant.minute % CHECK_MINUTES or instant.second or
             instant.microsecond or instant > now or target_date(instant) != target_date(now)):
         parser.error("expected a non-future 20-minute occurrence for the current forecast day")
+    if args.operation == "prepare":
+        skip = skip_worker_occurrence(instant, os.environ.get("AIRPORT_REQUEST_ID", ""),
+                                      repository=os.environ.get("GITHUB_REPOSITORY", ""),
+                                      run_id=int(os.environ.get("GITHUB_RUN_ID", "0")),
+                                      token=os.environ.get("GITHUB_TOKEN", ""))
+        output_values(args.github_output, {"skip": str(skip).lower()})
+        print("Duplicate airport Worker occurrence skipped" if skip else "Airport occurrence admitted")
+        return
+    if not all((args.origin, args.output, args.report)):
+        parser.error("build and predeploy require --origin, --output and --report")
     if args.operation == "build":
         report = assemble(args.origin, args.output, now)
         args.report.write_text(json.dumps(report))
