@@ -1,26 +1,26 @@
-# kyushu-wx エージェント作業ガイド
+# kyushu-wx agent guide
 
-このファイルは着手時の必須ルールと、詳細手順の索引。作業に関係するリンクを着手前に読む。
+This file contains the required rules to read before starting and links to the detailed procedures. Read the links relevant to the task before acting.
 
-## 着手時に守るルール
+## Required rules
 
-- ユーザーが選んだモデルと推論設定を維持し、選択モデルが直接作業する。明示依頼のない委任はしない。別モデルによる読み取り専用の独立レビューは [レビュー手順](docs/agent_workflow.md#モデルの切り替えと独立レビュー) に従う。
-- 要求・受入条件の範囲で、確認できた原因だけを最小限修正する。過去の判断や類似実装は現行コードで確認する。関係のない修正や基本仕様の変更を混ぜない。
-- 実装担当は自分が対応する指摘スレッドを自己判断で閉じない。操作が許されるのは、所有者がそのスレッドを指定して明示依頼した場合だけ。修正・検証・返信と、指摘解決・レビュー承認は別。[レビュースレッドの扱い](docs/agent_workflow.md#レビュースレッドの扱い)
-- CodeRabbitは初回自動レビューのみ。コメントによる再依頼、手動起動、課金はしない。独立レビュー、CI、レビュー承認、未解決スレッドなど実際の必須条件を維持する。
-- 継続監視は明示依頼があるときだけ。結果確認の依頼は1回の確認とし、PR更新を理由に監視を始めない。[CI・外部レビューの待機](docs/agent_workflow.md#ci外部レビューの待機)
-- マージ・本番配備・PR外への公開は、それぞれ明示承認が必要。指摘の取り消しや保護の変更で条件を回避しない。[完了と公開](docs/agent_workflow.md#完了と公開)
-- ユーザーの変更を保護し、破壊的操作は対象を特定した明示承認なしに行わない。NavMate/MSMの環境や配備資源を流用しない。[作業環境と後片付け](docs/development_worktrees.md)
+- Keep the user's chosen model and reasoning settings. That model does the work directly; do not delegate without an explicit request. For read-only independent review by a different model, follow the [review procedure](docs/agent_workflow.md#モデルの切り替えと独立レビュー).
+- Stay within the request and acceptance criteria. Make the smallest fix that addresses a verified cause. Check past decisions and similar implementations against current code. Do not bundle unrelated fixes or changes to basic specifications.
+- Implementers must not mark a review finding they are addressing as `Resolved` on their own. Resolve it only if the repository owner explicitly asks you to close that specific thread. Fixing, testing, and replying are separate from resolving the finding or approving the PR. See [handling review threads](docs/agent_workflow.md#レビュースレッドの扱い).
+- Use only CodeRabbit's initial automatic review. Do not request another review by comment or manually, and do not incur charges. Preserve all applicable requirements for independent review, CI, approvals, and unresolved threads.
+- Monitor only when explicitly asked. A request to check results means one check; updating a PR is not a reason to start monitoring. See [CI and external reviews](docs/agent_workflow.md#ci外部レビューの待機).
+- Merging, production deployment, and publication outside a PR each require explicit authorization. Do not dismiss findings or weaken protection to get around a gate. See [completion and publication](docs/agent_workflow.md#完了と公開).
+- Protect the user's changes. Do not perform a destructive operation without explicit authorization for the exact target. Do not reuse NavMate or MSM environments or deployment resources. See [workspaces and cleanup](docs/development_worktrees.md).
 
-## 作業別に読む資料
+## Read by task
 
-| 作業 | 正本 |
+| Task | Source of truth |
 | --- | --- |
-| 調査、検証、PRの完了条件 | [作業手順](docs/agent_workflow.md)、[検証範囲](docs/testing.md) |
-| 気象値、時刻、紙の記載、表示範囲 | [気象資料の仕様](output/kyushu_weather_sector_requirements.md) |
-| 利用者に見える文言の追加・変更・移動・再利用 | [Geminiでの文言確認](docs/ui_copy_review.md) |
-| 取得、Worker、Pages配信 | [本番運用手順](production/README.md) |
-| PR、Issue、コメント、報告を書く | [文章規範・提出前チェック](docs/writing-style.md) |
-| 既存の知見を確認・更新する | [知見の索引](docs/knowledge/INDEX.md)、[記録手順](docs/knowledge/README.md) |
+| Investigation, validation, and PR completion | [Agent workflow](docs/agent_workflow.md), [test scope](docs/testing.md) |
+| Weather values, timings, paper output, and display scope | [Weather product requirements](output/kyushu_weather_sector_requirements.md) |
+| Adding, changing, moving, or reusing user-facing copy | [Copy review with Gemini](docs/ui_copy_review.md) |
+| Acquisition, Workers, and Pages publication | [Production operations](production/README.md) |
+| Writing PRs, issues, comments, or reports | [Writing standard and submission checklist](docs/writing-style.md) |
+| Checking or updating reusable knowledge | [Knowledge index](docs/knowledge/INDEX.md), [recording procedure](docs/knowledge/README.md) |
 
-仕様と実装が食い違う場合は、既存コードの規約に合わせ、差異は最終報告に明記する。未承認の仕様変更は行わない。
+When specifications and implementation differ, follow existing code conventions and call out each discrepancy in the final report. Do not change specifications without approval.
