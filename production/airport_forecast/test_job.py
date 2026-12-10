@@ -1,4 +1,9 @@
 from datetime import datetime, timedelta
+import os
+import subprocess
+import sys
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from unittest import TestCase
 from unittest.mock import patch
 
@@ -55,6 +60,18 @@ class WorkerOccurrenceTest(TestCase):
     def decide(self, request_id=None):
         return skip_worker_occurrence(self.when, self.request_id if request_id is None else request_id,
                                       repository="Example/repo", run_id=102, token="test")
+
+    def test_prepare_starts_without_site_packages(self):
+        now = datetime.now(UTC)
+        when = now.replace(minute=now.minute // 20 * 20, second=0, microsecond=0)
+        env = {**os.environ, "AIRPORT_REQUEST_ID": "", "PYTHONPATH": ""}
+        with TemporaryDirectory() as tmp:
+            output = Path(tmp) / "github-output"
+            run = subprocess.run([sys.executable, "-S", "-m", "production.airport_forecast.job",
+                                  "prepare", "--scheduled-for", when.isoformat(),
+                                  "--github-output", str(output)], env=env, capture_output=True, text=True)
+            self.assertEqual(run.returncode, 0, run.stderr)
+            self.assertEqual(output.read_text(), "skip=false\n")
 
     def test_first_worker_run_and_an_unrelated_manual_run(self):
         with patch("production.airport_forecast.job.github_get", return_value=self.current_run), \

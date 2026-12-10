@@ -2,7 +2,6 @@
 from datetime import datetime, time, timedelta
 
 from .forecast import JST, merge_payloads
-from .jma_images import refresh_charts
 from .wind_periods import WindPeriod, overlay_winds
 
 CHECK_MINUTES=20
@@ -13,7 +12,10 @@ def target_date(now):
     jst=now.astimezone(JST)
     return jst.date()+(timedelta(days=1) if jst.time()>=time(15) else timedelta())
 
-def refresh(as_of, previous_charts, msm_snapshots, *, refresh_input=refresh_charts):
+def refresh(as_of, previous_charts, msm_snapshots, *, refresh_input=None):
+    if refresh_input is None:
+        from .jma_images import refresh_charts
+        refresh_input = refresh_charts
     day=target_date(as_of)
     charts,issues=refresh_input(previous_charts,as_of)
     rows=[]

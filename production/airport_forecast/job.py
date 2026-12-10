@@ -11,14 +11,18 @@ from urllib.error import HTTPError, URLError
 from production import pages_publication as pages
 from production.build_pages import build_pages
 from production.actions_job import JST, JobError, github_get, output_values, worker_history
-from production.weather_fetch import _download
 from .forecast import UTC, hours, surface_urls, merge_payloads
 from .refresh_candidate import CHECK_MINUTES, refresh, target_date
-from .surface import forecast_from_grib
 
 
-def acquire(day, as_of, previous, *, download=_download, decode=forecast_from_grib):
+def acquire(day, as_of, previous, *, download=None, decode=None):
     """Retain per-cell samples; only request files that could add a newer cell."""
+    if download is None:
+        from production.weather_fetch import _download
+        download = _download
+    if decode is None:
+        from .surface import forecast_from_grib
+        decode = forecast_from_grib
     latest = as_of.replace(hour=as_of.hour // 3 * 3, minute=0, second=0, microsecond=0)
     payload = previous.get("surface", {"date_jst": day.isoformat(), "forecasts": []})
     if payload["date_jst"] != day.isoformat():

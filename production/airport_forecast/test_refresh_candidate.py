@@ -73,3 +73,19 @@ class RefreshTest(unittest.TestCase):
         earlier, later = charts["RJFU_P2"]["periods"]
         self.assertEqual((earlier["start"], earlier["end"]), (H[0].isoformat(), amend.isoformat()))
         self.assertEqual(later["direction_true"], 130)
+
+    def test_amd_keeps_ended_morning_period_not_covered_by_update(self):
+        as_of = H[1] + timedelta(minutes=20)
+        amend = H[1] + timedelta(minutes=10)
+        original = dict(airport="RJFU", issue_time=ISSUE.isoformat(),
+                        start=H[0].isoformat(), end=H[1].isoformat(),
+                        direction_true=310, speed_kt=13)
+        later = dict(original, issue_time=amend.isoformat(), start=amend.isoformat(),
+                     end=H[3].isoformat(), direction_true=130)
+        previous = {"RJFU_P2": dict(periods=[original], issue_time=ISSUE.isoformat(), sha256="old")}
+        charts, _ = refresh_charts(
+            previous, as_of,
+            fetch_image=lambda url, etag: (b"updated", None) if url == CHART_URL else (None, etag),
+            parse=lambda airport, part, body: (amend, [later]),
+        )
+        self.assertEqual(charts["RJFU_P2"]["periods"], [original, later])
