@@ -625,7 +625,7 @@ def snapshot_from_reader(reader: Callable[[str, int], bytes], *, now: datetime |
             pointers[slot] = pointer
     if slots == SLOTS:
         for path, record in status.get("airport_files", {}).items():
-            body = get(path, MAX_FRONTEND_BYTES if path.endswith(".html") else record["bytes"])
+            body = get(path, MAX_FRONTEND_BYTES)
             if path.endswith(".html"):
                 check_frontend(path, body, record["sha256"], allow_analytics=allow_analytics or isinstance(reader, HTTPReader))
                 if common.sha256(body) != record["sha256"]:
@@ -633,7 +633,10 @@ def snapshot_from_reader(reader: Callable[[str, int], bytes], *, now: datetime |
                     body = body[:-len(suffix)] + HTML_END
                 checked_body(record, body)
             else:
-                checked_body(record, body)
+                try:
+                    checked_body(record, body)
+                except common.InvalidPackage as exc:
+                    raise PublicationChanged(f"Airport forecast differs from its status: {path}") from exc
             files[path] = body
     final_status = get("status.json", MAX_STATUS_BYTES)
     if final_status != status_body:

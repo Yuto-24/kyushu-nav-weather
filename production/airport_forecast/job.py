@@ -122,7 +122,7 @@ def main():
         current = pages.json_object(pages.HTTPReader(args.origin)("status.json", pages.MAX_STATUS_BYTES))
         pages.validate_status(current)
         if (not report["changed"] or current["deployment_id"] != report["base"] or
-            report["target_date"] != target_date(now).isoformat() or
+            report["target_date"] != target_date(datetime.now(UTC)).isoformat() or
             pages.json_object(snapshot.files["airports/latest.json"])["date_jst"] != report["target_date"]):
             raise pages.PagesError("Airport candidate changed or no longer matches the current publication")
     print(json.dumps(report))

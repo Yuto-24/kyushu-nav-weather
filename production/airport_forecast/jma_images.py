@@ -7,7 +7,7 @@ from tempfile import TemporaryDirectory
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
-from .forecast import AIRPORTS
+from .forecast import AIRPORTS, JST
 from .chart_reader import scan
 
 BASE = "https://www.data.jma.go.jp/airinfo/data/pict/taf"
@@ -49,13 +49,13 @@ def parse_image(airport, part, body):
                             end=end.isoformat(),direction_true=direction,speed_kt=speed))
     return issue,periods
 
-def keep_uncovered(prior, incoming, now):
+def keep_uncovered(prior, incoming, keep_since):
     """Only replace the intervals provided by a validated new bulletin."""
     spans=[(datetime.fromisoformat(p["start"]),datetime.fromisoformat(p["end"])) for p in incoming]
     kept=[]
     for p in prior:
         a,b=(datetime.fromisoformat(p[k]) for k in ("start","end"))
-        if b<=now:
+        if b<=keep_since:
             continue
         segments=[(a,b)]
         for lo,hi in spans:
@@ -95,7 +95,8 @@ def refresh_charts(previous, as_of, *, fetch_image=get_image, parse=parse_image)
                     raise ValueError("chart issue time in future")
                 if old and issue < datetime.fromisoformat(old["issue_time"]):
                     raise ValueError("chart publication older than accepted")
-                merged=keep_uncovered(old["periods"] if old else (),periods,as_of)
+                keep_since=as_of.astimezone(JST).replace(hour=0,minute=0,second=0,microsecond=0)
+                merged=keep_uncovered(old["periods"] if old else (),periods,keep_since)
                 out[key]=dict(sha256=digest,etag=etag,issue_time=issue.isoformat(),periods=merged)
             except (OSError, URLError, ValueError, CalledProcessError) as e:
                 # No bad response or stale revision can replace an accepted chart.

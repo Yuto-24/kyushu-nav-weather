@@ -344,6 +344,7 @@ export async function airportTick(env, scheduledTime, { fetcher = fetch, diagnos
   const receipt = await request("airport_dispatch", `${endpoint}/dispatches`, fetcher, diagnose, {
     method: "POST",
     headers: { Authorization: `Bearer ${env.GITHUB_TOKEN}`, Accept: "application/vnd.github+json",
+      "User-Agent": "Kyushu-weather-trigger",
       "X-GitHub-Api-Version": API_VERSION, "Content-Type": "application/json" },
     body: JSON.stringify({ ref: env.GITHUB_BRANCH, return_run_details: true,
       inputs: { scheduled_for: slot.toISOString(), publish: "true" } }),

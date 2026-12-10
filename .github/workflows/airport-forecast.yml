@@ -72,5 +72,9 @@ jobs:
             --report "$RUNNER_TEMP/airport-result.json"
           services/weather-trigger/node_modules/.bin/wrangler pages deploy "$RUNNER_TEMP/airport-site" \
             --project-name "$CLOUDFLARE_PAGES_PROJECT" --branch main
+      - name: Verify published airport and sector forecasts
+        if: inputs.publish && steps.build.outputs.changed == 'true'
+        timeout-minutes: 5
+        run: |
           python -m production.build_pages verify --origin "$WEATHER_ORIGIN" \
             --expected-dir "$RUNNER_TEMP/airport-site" --wait-seconds 90

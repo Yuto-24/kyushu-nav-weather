@@ -33,7 +33,8 @@ table:has(tbody td:nth-child(9) .cell:is(:hover,:focus-visible)) tr > td:nth-chi
 table:has(tbody td:nth-child(10) .cell:is(:hover,:focus-visible)) tr > td:nth-child(10) .cell:not(:is(:hover,:focus-visible)),table:has(tbody td:nth-child(10) .cell:is(:hover,:focus-visible)) thead th:nth-child(10){background:#ecf5fc}
 
 .wrap table{min-width:61rem}.cell{font-size:.85rem;line-height:1.35;min-height:5rem;padding:.5rem .35rem;text-align:left;justify-items:start;white-space:pre}.cell span{color:#253f50;font-weight:550}.cell:disabled{cursor:default;color:#435562}
-</style><main>
+</style>
+<body><main>
 <header><h1>九州 空港予報</h1></header>
 <p id="help">セルを押すと5行でコピー。WINDは磁方位。</p>
 <p id="provenance" role="status"></p>
@@ -67,7 +68,7 @@ function render(forecasts,date){
   for(const h of hours){
    const d=forecasts?.get(airport+":"+h),td=newEl("td"),btn=newEl("button");btn.type="button";btn.className="cell";
    btn.disabled=!d||d[1]===null;btn.setAttribute("aria-label",airport+" "+h+" JST"+(btn.disabled?"、コピー不可":"の予報をコピー"));
-   if(d){btn.title="MSM初期時刻 "+d[5];for(const line of ["RWY : "+(d[1]??"—"),"WIND: "+d[2].slice(0,3)+"/"+d[2].slice(3),"TEMP: "+d[3],"QNH : "+d[4]]){const span=newEl("span");span.textContent=line;btn.append(span);}}
+   if(d){btn.title="MSM初期時刻 "+d[5];const lines=["RWY : "+(d[1]??"—"),"WIND: "+d[2].slice(0,3)+"/"+d[2].slice(3),"TEMP: "+d[3],"QNH : "+d[4]];for(const [i,line] of lines.entries()){const span=newEl("span");span.id=airport+"-"+h+"-"+i;span.textContent=line;btn.append(span);}btn.setAttribute("aria-describedby",lines.map((_,i)=>airport+"-"+h+"-"+i).join(" "));}
    else btn.textContent="—";
    btn.addEventListener("click",()=>{if(!d||d[1]===null)return;if(date!==targetDate()) {render(null,null);$("provenance").textContent="日付が変わりました。ページを再読み込みしてください。";return;}copy(btn,d,h);});td.append(btn);tr.append(td);
   }
