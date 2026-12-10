@@ -43,6 +43,7 @@
 
 ## Review findings and scope
 
+- Implementers must not resolve review threads they are responding to unless the repository owner explicitly authorizes that specific resolution. A fix and a passing check do not transfer that authority. See [review thread handling](docs/agent_workflow.md#レビュースレッドの扱い).
 - Apply the same scope boundary to CodeRabbit, independent reviews, and other external findings. Treat findings as evidence to assess, not authorization to expand the PR; a severity label alone does not establish that a change belongs in scope.
 - Fix technically valid findings required for the requested behavior, correctness, security, compatibility, or regression prevention, including necessary root-cause fixes. Do not implement optional refactoring, architectural improvements, optimizations, speculative safeguards, or unrelated pre-existing fixes solely because a reviewer suggests them.
 - Explain deferred or rejected findings with reasons and evidence in the original review thread. Report serious out-of-scope problems without modifying unrelated code, and pause merge if an unresolved risk or required review/check prevents it. Do not dismiss or resolve blocking findings merely to bypass a merge gate.
