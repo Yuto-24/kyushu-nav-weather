@@ -5,7 +5,8 @@ export const STATUS_LIMIT = 4096;
 export const AIRPORT_CRON = "0,20,40 * * * *";
 export const HISTORY_LIMIT = 30;
 export const HISTORY_PAGES = 10;
-export const HISTORY_BYTES = 256 * 1024;
+// Thirty GitHub run records measured about 380 KiB; keep the history read bounded.
+export const HISTORY_BYTES = 512 * 1024;
 const SKEW_MS = 60_000;
 const JST = 9 * 3600_000;
 const ACTIVE = ["queued", "in_progress", "waiting", "pending", "requested"];

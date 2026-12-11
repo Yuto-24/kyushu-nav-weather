@@ -366,6 +366,32 @@ test("history paginates through 300 failures and finds a duplicate on the last p
   }
 });
 
+test("history admits a 30-run page the size observed in production", async () => {
+  const recent = Array.from({ length: 30 }, (_, i) =>
+    historyRun("0315", "03:15", i + 1, { head_commit: { message: "x".repeat(12800) } }));
+  const bytes = Buffer.byteLength(JSON.stringify({ total_count: recent.length, workflow_runs: recent }));
+  assert.ok(bytes > 380 * 1024 && bytes < 400 * 1024);
+  for (const duplicate of [false, true]) {
+    if (duplicate) recent.at(-1).display_title = historyRun("0335").display_title;
+    const network = mock({ recent });
+    const result = await tick(env, at("03:35"), { fetcher: network.fetcher, now: () => at("03:35") });
+    assert.equal(result.status, duplicate ? "DUPLICATE_REQUEST" : "DISPATCH_ACCEPTED");
+    assert.equal(network.calls.filter(call => new URL(call.url).searchParams.has("page")).length, 1);
+    assert.equal(network.posts().length, duplicate ? 0 : 1);
+  }
+});
+
+test("history over 512 KiB on a later page still stops dispatch", async () => {
+  const recent = Array.from({ length: 31 }, (_, i) => historyRun("0315", "03:15", i + 1));
+  recent.at(-1).head_commit = { message: "x".repeat(512 * 1024) };
+  const network = mock({ recent });
+  await assert.rejects(tick(env, at("03:35"), {
+    fetcher: network.fetcher, now: () => at("03:35"),
+  }), /BODY_LIMIT/);
+  assert.equal(network.calls.filter(call => new URL(call.url).searchParams.has("page")).length, 2);
+  assert.equal(network.posts().length, 0);
+});
+
 test("missing, shifting, repeated or over-budget pages fail closed", async () => {
   const runs = Array.from({ length: 31 }, (_, i) => historyRun("0315", "03:15", i + 1));
   for (const mode of ["missing", "shifted", "repeated", "over-budget", "unavailable"]) {
