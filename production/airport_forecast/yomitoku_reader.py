@@ -1,6 +1,18 @@
 """Locate hours and sustained winds in the same recognized JMA table column."""
 from functools import lru_cache
+from importlib import import_module
 import unicodedata
+
+
+def _http_errors():
+    errors = []
+    for module in ("httpx", "httpx2"):
+        try:
+            errors.append(import_module(module).HTTPError)
+        except ModuleNotFoundError as exc:
+            if exc.name != module:
+                raise
+    return tuple(errors)
 
 
 @lru_cache(maxsize=1)
@@ -11,7 +23,7 @@ def analyzer():
             "text_detector": {"infer_onnx": True},
             "text_recognizer": {"model_name": "parseq-tiny-dynw-v5", "source_downscale": True},
         }})
-    except (RuntimeError, OSError, ValueError) as exc:
+    except (RuntimeError, OSError, ValueError, *_http_errors()) as exc:
         # Do not repeat all model initialization/network work for each image.
         return None, type(exc).__name__
     return detector, None

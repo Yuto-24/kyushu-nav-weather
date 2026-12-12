@@ -41,6 +41,41 @@ class ChartReaderTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             column_reader([SimpleNamespace(cells=[hour]),SimpleNamespace(cells=[good])])(hour_box,wind_box)
 
+    def test_model_download_timeout_falls_back_to_the_legacy_reader(self):
+        import sys
+        from unittest.mock import Mock, patch
+        from .jma_images import parse_image
+        from .yomitoku_reader import analyzer
+
+        class HTTPError(Exception):
+            pass
+
+        class ReadTimeout(HTTPError):
+            pass
+
+        initialize = Mock(side_effect=ReadTimeout("private transport details"))
+        issued = datetime(2026, 12, 12, 2, tzinfo=timezone.utc)
+
+        def scan(path, *, table_reader=None):
+            if table_reader:
+                table_reader(path)
+            return issued, [(issued, issued.replace(hour=3), "080/06")]
+
+        analyzer.cache_clear()
+        self.addCleanup(analyzer.cache_clear)
+        with patch.dict("os.environ", {"AIRPORT_YOMITOKU": "true"}), \
+                patch.dict(sys.modules, {
+                    "httpx2": SimpleNamespace(HTTPError=HTTPError),
+                    "yomitoku": SimpleNamespace(DocumentAnalyzer=initialize),
+                    "cv2": SimpleNamespace(imread=lambda path: object()),
+                }), patch("production.airport_forecast.jma_images.scan", side_effect=scan) as reader:
+            for _ in range(2):
+                _, periods = parse_image("RJFM", 1, b"fixture")
+                self.assertEqual((periods[0]["direction_true"], periods[0]["speed_kt"]), (80, 6))
+            self.assertEqual(reader.call_count, 4)
+            initialize.assert_called_once()
+            self.assertEqual(analyzer(), (None, "ReadTimeout"))
+
     def test_table_failure_reuses_validated_legacy_path(self):
         from unittest.mock import patch
         from .jma_images import parse_image
