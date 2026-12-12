@@ -1,5 +1,6 @@
 """Read the two static JMA forecast images for each airport, including replacements."""
 import hashlib
+import os
 from subprocess import CalledProcessError
 from datetime import datetime, timezone
 from pathlib import Path
@@ -41,7 +42,21 @@ def parse_image(airport, part, body):
     with TemporaryDirectory() as tmp:
         path=Path(tmp)/f"{airport}_P{part}.png"
         path.write_bytes(body)
-        issue,rows=scan(path)
+        table_reader = None
+        if os.environ.get("AIRPORT_YOMITOKU") == "true":
+            from .yomitoku_reader import read_table
+            table_reader = read_table
+        try:
+            issue, rows = scan(path, table_reader=table_reader)
+        except ValueError as first_error:
+            if table_reader is None:
+                raise
+            # Preserve the existing validated path if the new table reader
+            # cannot identify a usable chart. Both paths share the time checks.
+            try:
+                issue, rows = scan(path)
+            except ValueError as second_error:
+                raise ValueError(f"table path: {first_error}; legacy path: {second_error}") from second_error
     periods=[]
     for start,end,w in rows:
         direction,speed = map(int,w.split("/"))
@@ -100,5 +115,9 @@ def refresh_charts(previous, as_of, *, fetch_image=get_image, parse=parse_image)
                 out[key]=dict(sha256=digest,etag=etag,issue_time=issue.isoformat(),periods=merged)
             except (OSError, URLError, ValueError, CalledProcessError) as e:
                 # No bad response or stale revision can replace an accepted chart.
-                problems[key]=type(e).__name__
+                if isinstance(e, ValueError):
+                    reason = " ".join(str(e).split())[:160]
+                    problems[key] = f"ValueError: {reason}" if reason else "ValueError"
+                else:
+                    problems[key] = type(e).__name__
     return out,problems

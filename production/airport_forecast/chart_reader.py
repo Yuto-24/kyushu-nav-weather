@@ -20,7 +20,16 @@ def read(image, box, whitelist=None):
     return subprocess.run(cmd, input=stream.getvalue(), capture_output=True, check=True).stdout.decode().strip()
 
 
-def scan(path):
+def check_column_time(marks, end, fmt, column, *, pad_regular_hour=False):
+    expected = end.strftime(fmt)
+    # Only the regular Part 1 hourly format has independently known slots.
+    # A lost trailing zero from 20 must not be accepted as 02.
+    observed = marks.zfill(2) if pad_regular_hour and re.fullmatch(r"[0-9]", marks) else marks
+    if observed != expected:
+        raise ValueError(f"column date mismatch: {column}: {marks!r}, expected {end.isoformat()}")
+
+
+def scan(path, *, table_reader=None):
     a, part_text = path.stem.split("_P")
     part = int(part_text)
     im = Image.open(path).convert("RGB")
@@ -64,10 +73,20 @@ def scan(path):
         cycle = (stamp + timedelta(hours=1)).replace(minute=0)
         if cycle.hour not in (0,6,12,18) or stamp.minute != 5:
             raise ValueError("unverified Part1 cycle formula")
+    read_pair = table_reader(path) if table_reader and not amd else None
     data = []
     for i in range(size):
         x0,x1=edges[i:i+2]
-        marks=read(im,(x0+3,hy0,x1-3,hy1),"~0123456789/").strip("~")
+        hour_box = (x0+3,hy0,x1-3,hy1)
+        wind_box = (x0+2,wy0,x1-2,wy1)
+        if read_pair:
+            try:
+                marks, wind = read_pair(hour_box, wind_box)
+            except ValueError as exc:
+                raise ValueError(f"table column {i+1}: {exc}") from exc
+        else:
+            marks = read(im,hour_box,"~0123456789/")
+        marks = marks.strip("~")
         if part == 1:
             end = ((stamp.replace(minute=0) if amd else cycle) + timedelta(hours=i+1))
             fmt = "%H"
@@ -88,9 +107,9 @@ def scan(path):
                 if not candidates or (len(candidates)>1 and abs(candidates[0]-stamp)==abs(candidates[1]-stamp)):
                     raise ValueError("unresolved month rollover")
                 end=candidates[0]
-        if marks != end.strftime(fmt):
-            raise ValueError(f"column date mismatch: {i+1}: {marks!r}, expected {end.isoformat()}")
-        wind=read(im,(x0+2,wy0,x1-2,wy1),"0123456789/VRB")
+        check_column_time(marks, end, fmt, i+1, pad_regular_hour=part == 1 and not amd)
+        if read_pair is None:
+            wind = read(im,wind_box,"0123456789/VRB")
         if not re.fullmatch(r"(?:[0-3]\d\d|VRB)/\d\d",wind):
             raise ValueError(f"unreadable wind column {i+1}: {wind!r}")
         if wind.startswith("VRB"):
