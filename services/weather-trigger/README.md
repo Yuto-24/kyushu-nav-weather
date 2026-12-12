@@ -64,6 +64,21 @@ Cloudflareの本番Cronで04:20:07.197、04:40:07.197、09:20:07.197 JSTの`sche
 
 Worker はこの metadata を起動判断に使うだけで、画像・PDF・数値の独立した完全性検証はしない。結果にも `publication: NOT_VERIFIED` を残す。
 
+## 上空予報の締切確認
+
+空港予報の既存Cronのうち05:00 JSTに09:00版、10:00 JSTに14:00版を確認する。
+上空予報の補完起動・空港予報の生成とは別の処理で、締切確認自体は何も起動・公開しない。
+対象日はCloudflareの予定時刻から決定し、別日の遅延イベントで当日の版を判定しない。
+
+公開先のstatus・pointer・manifest・PNG・PDF・原値JSON・閲覧ファイルの整合を確かめ、
+生成側が残した締切内の公開確認記録を照合する。
+記録・取得の不明は配信済みとみなさず、Workerログの `public_deadline` に日付・版・理由を残す。
+気象データ自体の受入や公開時の完全検証は引き続き生成側の責務とする。
+
+切替はまずWorkerを配備し、両時刻の自然Cronと確認結果を読み戻す。
+確認後に旧 `weather-deadline.yml` をGitHub Actionsで無効化する。
+それまでは旧監視を維持し、既存の締切時の手動復旧とも重複起動しない。
+
 ## Actions との契約
 
 Worker Secret `GITHUB_TOKEN` に、対象 repository の Actions read/write が可能な認証を設定する。token を source・vars・公開 status・ログへ入れない。既存 MSM Worker の Secret を自動で読み出したり複製したりしない。
