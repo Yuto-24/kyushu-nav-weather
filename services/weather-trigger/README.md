@@ -127,7 +127,7 @@ GitHub API は既存 MSM 経路と同じ `X-GitHub-Api-Version: 2026-03-10`。HT
 
 追加 KV / Durable Object は使用しない。GitHub 履歴がまだ見えない瞬間の同時 invocation、POST 受付不明と履歴反映の間について、厳密な一回配送や全送信試行の永続的な会計は保証しない。この照会は原子的な履歴snapshotではない。Actions の共通 concurrency・重複 ID gate・公開前再確認が必要になる。
 
-通常の完成判定は公開statusの1要求だけ。補完時は履歴1ページ・再試行なしなら8要求、06:15に両版が必要なら9要求。10ページすべてとactive 5状態を各3回確認しても、statusと最大2回のPOSTを含め最大48要求となる。これはCloudflare Freeの50 subrequests枠内に収めるための上限で、300件は日次起動回数の割当ではない。GPV、catalog、PNG、PDF の取得や hash 計算を Worker に持ち込まない。
+通常の完成判定は公開statusの1要求だけ。補完時は履歴1ページ・再試行なしなら8要求、06:15に両版が必要なら9要求。10ページすべてとactive 5状態を各3回確認しても、statusと最大2回のPOSTを含め最大48要求となる。これはCloudflare Freeの50 subrequests枠内に収めるための上限で、300件は日次起動回数の割当ではない。補完起動の経路ではGPV、catalog、PNG、PDFを取得せず、hashも計算しない。
 
 ## GitHub Actionsから手動デプロイ（ローカルNode/npm不要）
 

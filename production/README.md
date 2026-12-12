@@ -29,7 +29,7 @@ GSM、地形由来partial、旧初期時刻のMSM、未更新は補完候補と�
 
 05:00/10:00のsource cutoffは変更しない。遅延復旧はその時刻までに入手可能だった気象データを対象に行う。補完の詳細と履歴取得不能時の扱いは [Worker運用手順](../services/weather-trigger/README.md) を参照する。
 
-Workerは最大4KiBの `status.json` とGitHubの実行metadataだけを読む。GRIBのダウンロード・Run探索・デコード・全PNG/PDF照合をWorkerへ持ち込まない。通常のHTTPアクセスからは起動できない。
+補完起動の判断では、Workerは最大4KiBの `status.json` とGitHubの実行metadataだけを読む。GRIBのダウンロード・Run探索・デコード・PNG/PDF照合は補完起動の判断に使わない。通常のHTTPアクセスからは起動できない。
 
 GitHubの待ち時間、取得元障害、Cron配達遅延まで含めた締切保証ではない。タイムアウト18分はrunner開始後の上限であり、起動待ち時間を含まない。締切達成は候補の生成時刻から推測せず、公開先の読戻し完了時刻で確認する。
 
