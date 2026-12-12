@@ -686,7 +686,7 @@ test("deadline readback requires one coherent public edition and an on-time rece
   const frontend = {};
   for(const [path,type] of Object.entries({"":"text/html","app.js":"text/javascript","style.css":"text/css",
       "config.json":"application/json","bootstrap/manifest.json":"application/json"})) {
-    frontend[path || "index.html"] = put(path,"fixture "+path,type).sha256;
+    frontend[path || "index.html"] = put(path,path ? "fixture "+path : "fixture\n</body>\n</html>\n",type).sha256;
   }
   const files = {};
   for(const [kind,media] of Object.entries({png:"image/png",pdf:"application/pdf",weather_json:"application/json"})) {
@@ -712,6 +712,13 @@ test("deadline readback requires one coherent public edition and an on-time rece
   const receipt = "public-readback-2026-12-12-0900-"+hash(origin).slice(0,16);
   const options = {fetcher, now,hasReceipt:async name => name === receipt};
   assert.equal((await verifyDeadline(target,origin,options)).status,"DELIVERED_BY_DEADLINE");
+  const knownAnalytics = "<script type=\"module\" src=\"https://static.cloudflareinsights.com/beacon.min.js/vce701823e78c4301a35b7e07294d87301792088814092\" integrity=\"sha512-UKNk8GbxkABxKcXYuLkO16EleLGUkcvJWtpSNmExE0Too3ZaFAxTscNWEc1OdAv5/BikHawapSCaiD2XCmp+Bw==\" data-cf-beacon='{\"version\":\"2024.11.0\",\"token\":\"95f71c67cb5a41d3ab040fe18f7bcaa4\",\"r\":1,\"spa\":2}' crossorigin=\"anonymous\"></script>\n";
+  const html = beacon => "fixture\n" + beacon + "</body>\n</html>\n";
+  put("",html(knownAnalytics),"text/html");
+  assert.equal((await verifyDeadline(target,origin,options)).status,"DELIVERED_BY_DEADLINE");
+  put("",html(knownAnalytics.replace(/beacon\.min\.js\/[^"]+/, "beacon.min.js/unknown")),"text/html");
+  await assert.rejects(verifyDeadline(target,origin,options),/PUBLIC_VIEWER_MISMATCH/);
+  put("",html(knownAnalytics),"text/html");
   await assert.rejects(verifyDeadline(target,origin,{...options,hasReceipt:async () => false}),/ON_TIME_RECEIPT_UNCONFIRMED/);
   await assert.rejects(verifyDeadline(target,origin,{...options,now:() => now()+86400_000}),/EXPIRED_DEADLINE_OCCURRENCE/);
   put(dir+"png","bad","image/png");

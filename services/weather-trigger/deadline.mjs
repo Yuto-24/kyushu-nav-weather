@@ -5,6 +5,8 @@ const KIB = 1024;
 const DAY = ms => new Date(ms + JST).toISOString().slice(0, 10);
 const decoder = new TextDecoder("utf-8", { fatal: true });
 const encoder = new TextEncoder();
+const knownAnalytics = "<script type=\"module\" src=\"https://static.cloudflareinsights.com/beacon.min.js/vce701823e78c4301a35b7e07294d87301792088814092\" integrity=\"sha512-UKNk8GbxkABxKcXYuLkO16EleLGUkcvJWtpSNmExE0Too3ZaFAxTscNWEc1OdAv5/BikHawapSCaiD2XCmp+Bw==\" data-cf-beacon='{\"version\":\"2024.11.0\",\"token\":\"95f71c67cb5a41d3ab040fe18f7bcaa4\",\"r\":1,\"spa\":2}' crossorigin=\"anonymous\"></script>\n";
+const htmlEnd = "</body>\n</html>\n";
 const SHA = /^[a-f0-9]{64}$/;
 const ASSETS = {
   png: [12 * 1024 * KIB, "image/png"],
@@ -124,7 +126,10 @@ export async function verifyDeadline(target, origin, { fetcher = fetch, now = Da
     // Pages can inject its analytics script before the closing tags. Only
     // accept the result if removing that single suffix restores the pinned hash.
     const html = path === "index.html" ? decoder.decode(data) : "";
-    const clean = html.replace(/<script type="module" src="https:\/\/static\.cloudflareinsights\.com\/beacon\.min\.js\/[^"\s]+" integrity="sha512-[^"\s]+" data-cf-beacon='[^'\n]+' crossorigin="anonymous"><\/script>\n(?=<\/body>\n<\/html>\n$)/, "");
+    const suffix = knownAnalytics + htmlEnd;
+    const first = html.indexOf(knownAnalytics);
+    const clean = html.endsWith(suffix) && first === html.length - suffix.length ?
+      html.slice(0, first) + htmlEnd : html;
     need(clean !== html && await sha(encoder.encode(clean)) === expected, "PUBLIC_VIEWER_MISMATCH");
   }
   const final = await read("status.json", 32*KIB, "application/json", "STATUS_UNAVAILABLE");
