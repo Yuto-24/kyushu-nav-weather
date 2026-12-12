@@ -64,6 +64,21 @@ Cloudflareの本番Cronで04:20:07.197、04:40:07.197、09:20:07.197 JSTの`sche
 
 Worker はこの metadata を起動判断に使うだけで、画像・PDF・数値の独立した完全性検証はしない。結果にも `publication: NOT_VERIFIED` を残す。
 
+## 上空予報の締切確認
+
+空港予報の既存Cronのうち05:00 JSTに09:00版、10:00 JSTに14:00版を確認する。
+上空予報の補完起動・空港予報の生成とは別の処理で、締切確認自体は何も起動・公開しない。
+対象日はCloudflareの予定時刻から決定し、別日の遅延イベントで当日の版を判定しない。
+
+公開先のstatus・pointer・manifest・PNG・PDF・原値JSON・閲覧ファイルの整合を確かめ、
+生成側が残した締切内の公開確認記録を照合する。
+記録・取得の不明は配信済みとみなさず、Workerログの `public_deadline` に日付・版・理由を残す。
+気象データ自体の受入や公開時の完全検証は引き続き生成側の責務とする。
+
+切替はまずWorkerを配備し、両時刻の自然Cronと確認結果を読み戻す。
+確認後に旧 `weather-deadline.yml` をGitHub Actionsで無効化する。
+それまでは旧監視を維持し、既存の締切時の手動復旧とも重複起動しない。
+
 ## Actions との契約
 
 Worker Secret `GITHUB_TOKEN` に、対象 repository の Actions read/write が可能な認証を設定する。token を source・vars・公開 status・ログへ入れない。既存 MSM Worker の Secret を自動で読み出したり複製したりしない。
@@ -112,7 +127,7 @@ GitHub API は既存 MSM 経路と同じ `X-GitHub-Api-Version: 2026-03-10`。HT
 
 追加 KV / Durable Object は使用しない。GitHub 履歴がまだ見えない瞬間の同時 invocation、POST 受付不明と履歴反映の間について、厳密な一回配送や全送信試行の永続的な会計は保証しない。この照会は原子的な履歴snapshotではない。Actions の共通 concurrency・重複 ID gate・公開前再確認が必要になる。
 
-通常の完成判定は公開statusの1要求だけ。補完時は履歴1ページ・再試行なしなら8要求、06:15に両版が必要なら9要求。10ページすべてとactive 5状態を各3回確認しても、statusと最大2回のPOSTを含め最大48要求となる。これはCloudflare Freeの50 subrequests枠内に収めるための上限で、300件は日次起動回数の割当ではない。GPV、catalog、PNG、PDF の取得や hash 計算を Worker に持ち込まない。
+通常の完成判定は公開statusの1要求だけ。補完時は履歴1ページ・再試行なしなら8要求、06:15に両版が必要なら9要求。10ページすべてとactive 5状態を各3回確認しても、statusと最大2回のPOSTを含め最大48要求となる。これはCloudflare Freeの50 subrequests枠内に収めるための上限で、300件は日次起動回数の割当ではない。補完起動の経路ではGPV、catalog、PNG、PDFを取得せず、hashも計算しない。
 
 ## GitHub Actionsから手動デプロイ（ローカルNode/npm不要）
 

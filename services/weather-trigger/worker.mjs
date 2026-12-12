@@ -1,4 +1,5 @@
-// Metadata-only supplement to weather-daily.yml. GPV and rendering stay in Actions.
+// GPV and rendering stay in Actions.
+import {DeadlineFault, deadlineTarget, verifyDeadline} from "./deadline.mjs";
 export const WORKFLOW = "weather-daily.yml";
 export const API_VERSION = "2026-03-10";
 export const STATUS_LIMIT = 4096;
@@ -356,24 +357,66 @@ export async function airportTick(env, scheduledTime, { fetcher = fetch, diagnos
   return { status: "DISPATCH_ACCEPTED", ...dispatchReceipt(receipt.value, config.repository) };
 }
 
+export async function deadlineTick(env, target, {fetcher = fetch, now = Date.now, diagnose = noDiagnostics} = {}) {
+  const config = configuration(env);
+  const origin = new URL(config.statusURL).origin;
+  const root = "https://api.github.com/repos/" + config.repository;
+  const hasReceipt = async name => {
+    requireThat(typeof env.GITHUB_TOKEN === "string" && env.GITHUB_TOKEN, "MISSING_TOKEN");
+    const headers = {Authorization: "Bearer " + env.GITHUB_TOKEN, Accept: "application/vnd.github+json",
+      "User-Agent": "Kyushu-weather-trigger", "X-GitHub-Api-Version": API_VERSION};
+    const query = new URLSearchParams({name, per_page:"30"});
+    const {value} = await request("deadline_receipt", root + "/actions/artifacts?" + query,
+      fetcher, diagnose, {headers}, 64 * 1024);
+    requireThat(Array.isArray(value.artifacts) && value.total_count === value.artifacts.length, "DEADLINE_HISTORY_UNCONFIRMED");
+    for (const artifact of value.artifacts) {
+      const run = artifact?.workflow_run;
+      if (artifact?.name !== name || artifact.expired !== false || run?.head_branch !== "main" ||
+          !Number.isSafeInteger(run.id) || run.id < 1 || !Number.isSafeInteger(run.repository_id) ||
+          run.head_repository_id !== run.repository_id) continue;
+      const detail = await request("deadline_receipt_run", root + "/actions/runs/" + run.id,
+        fetcher, diagnose, {headers}, 64 * 1024);
+      if (detail.value.id === run.id && detail.value.path === ".github/workflows/weather-daily.yml" &&
+          detail.value.head_branch === "main" && ["schedule","workflow_dispatch"].includes(detail.value.event)) return true;
+    }
+    return false;
+  };
+  return verifyDeadline(target, origin, {fetcher, now, hasReceipt});
+}
+
 export default {
   // workers.dev/preview URLs are also disabled in configuration. There is no
   // public manual dispatch endpoint, even if a future operator adds a route.
   async fetch() { return new Response("Not found", { status: 404 }); },
   async scheduled(event, env) {
     const diagnostics = [];
-    let result;
+    let result, deadlineFailure;
     try {
       const options = { diagnose: record => diagnostics.push(record) };
-      result = event.cron === AIRPORT_CRON ? await airportTick(env, event.scheduledTime, options)
-        : await tick(env, event.scheduledTime, options);
+      if (event.cron === AIRPORT_CRON) {
+        const target = deadlineTarget(event.scheduledTime);
+        const airport = airportTick(env, event.scheduledTime, options);
+        if (target) {
+          const [check, request] = await Promise.allSettled([deadlineTick(env, target, options), airport]);
+          const failed = outcome => outcome.reason instanceof Fault || outcome.reason instanceof DeadlineFault
+            ? outcome.reason.message : "IO_OR_VALIDATION_FAILED";
+          const deadline = check.status === "fulfilled" ? check.value :
+            {status:"DEADLINE_UNCONFIRMED", target_date:target.target_date, slot:target.slot, reason:failed(check)};
+          console.log(JSON.stringify({check:"public_deadline", ...deadline}));
+          result = request.status === "fulfilled" ? request.value : {status:"UNKNOWN", reason:failed(request)};
+          if (request.status === "rejected") throw request.reason;
+          if (check.status === "rejected") deadlineFailure = deadline.reason;
+        } else result = await airport;
+      } else result = await tick(env, event.scheduledTime, options);
       if (result.status === "UNKNOWN") throw new Fault("SLOT_DISPATCH_UNCONFIRMED");
     } catch (error) {
       result = { ...result, status: "UNKNOWN", publication: "NOT_VERIFIED",
-        reason: error instanceof Fault ? error.message : "IO_OR_VALIDATION_FAILED" };
+        reason: error instanceof Fault || error instanceof DeadlineFault ? error.message : "IO_OR_VALIDATION_FAILED" };
       throw new Error(`Weather trigger check failed: ${result.reason}`);
     } finally {
       console.log(JSON.stringify({ ...result, diagnostics }));
     }
+    // Fail the Cron for an unverified deadline without rewriting an independent dispatch receipt.
+    if (deadlineFailure) throw new Error("Weather deadline check failed: " + deadlineFailure);
   },
 };

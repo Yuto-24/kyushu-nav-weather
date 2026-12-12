@@ -29,11 +29,16 @@ GSM、地形由来partial、旧初期時刻のMSM、未更新は補完候補と�
 
 05:00/10:00のsource cutoffは変更しない。遅延復旧はその時刻までに入手可能だった気象データを対象に行う。補完の詳細と履歴取得不能時の扱いは [Worker運用手順](../services/weather-trigger/README.md) を参照する。
 
-Workerは最大4KiBの `status.json` とGitHubの実行metadataだけを読む。GRIBのダウンロード・Run探索・デコード・全PNG/PDF照合をWorkerへ持ち込まない。通常のHTTPアクセスからは起動できない。
+補完起動の判断では、Workerは最大4KiBの `status.json` とGitHubの実行metadataだけを読む。GRIBのダウンロード・Run探索・デコード・PNG/PDF照合は補完起動の判断に使わない。通常のHTTPアクセスからは起動できない。
 
 GitHubの待ち時間、取得元障害、Cron配達遅延まで含めた締切保証ではない。タイムアウト18分はrunner開始後の上限であり、起動待ち時間を含まない。締切達成は候補の生成時刻から推測せず、公開先の読戻し完了時刻で確認する。
 
 ## 配信の締切判定と通知
+
+Worker側の締切確認は[補完起動 Workerの運用](../services/weather-trigger/README.md#上空予報の締切確認)を参照。
+本番で両時刻のWorker確認を検証後、旧GitHub Actionsの定期実行を無効化する。
+以下は切替までのGitHub側の判定方法。
+
 
 生成とは独立した `weather-deadline` が、05:00 JSTに当日の09:00版、10:00 JSTに14:00版を確認する。生成が未起動・中断でも、公開先の閲覧ページと対象版のpointer・manifest・PNG・PDF・原値JSONを照合する。正常に公開できるGSM版・地形由来のpartial版も配信済みとして扱い、より新しいMSMへの補完は続ける。
 

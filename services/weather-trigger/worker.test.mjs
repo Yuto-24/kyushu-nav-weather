@@ -661,3 +661,104 @@ test("airport schedule uses the existing dispatch token and does not alter the s
     "Bearer test-secret-only"]]);
   await assert.rejects(airportTick(enabled, at("15:01"), { fetcher }), /INVALID_OCCURRENCE/);
 });
+
+import { deadlineTarget, verifyDeadline } from "./deadline.mjs";
+import { createHash } from "node:crypto";
+
+test("deadline labels use the scheduled JST date, not late delivery", () => {
+  assert.deepEqual(deadlineTarget(Date.parse("2026-12-11T20:00:07.197Z")),
+    {target_date:"2026-12-12",slot:"0900",deadline:Date.parse("2026-12-11T20:00:00Z")});
+  assert.equal(deadlineTarget(Date.parse("2026-12-12T01:00:00Z")).slot,"1400");
+  assert.equal(deadlineTarget(Date.parse("2026-12-12T01:20:00Z")),null);
+});
+
+test("deadline readback requires one coherent public edition and an on-time receipt", async () => {
+  const origin = "https://example.com", target = deadlineTarget(Date.parse("2026-12-11T20:00:00Z"));
+  const now = () => target.deadline + 1000;
+  const dir = "releases/2026-12-12/0900/test-1/";
+  const inventory = new Map();
+  const hash = body => createHash("sha256").update(body).digest("hex");
+  const put = (path, value, media_type="application/json") => {
+    const body = typeof value === "string" ? value : JSON.stringify(value);
+    inventory.set(path, {body,media_type});
+    return {path,media_type,bytes:Buffer.byteLength(body),sha256:hash(body)};
+  };
+  const frontend = {};
+  for(const [path,type] of Object.entries({"":"text/html","app.js":"text/javascript","style.css":"text/css",
+      "config.json":"application/json","bootstrap/manifest.json":"application/json"})) {
+    frontend[path || "index.html"] = put(path,path ? "fixture "+path : "fixture\n</body>\n</html>\n",type).sha256;
+  }
+  const files = {};
+  for(const [kind,media] of Object.entries({png:"image/png",pdf:"application/pdf",weather_json:"application/json"})) {
+    const path = dir + kind;
+    files[kind] = {...put(path,kind,media),url:"/"+path,download_url:"/"+path};
+  }
+  const entry = {schema:"kyushu-daily-pointer-1",slot:"0900",valid_date:target.target_date,
+    release_id:"test-1",quality:"partial",model:"GSM",initial_time_jst:"2026-12-11T21:00:00+09:00",
+    weather_generated_time_jst:"2026-12-12T04:00:00+09:00",image_generated_time_jst:"2026-12-12T04:00:00+09:00",
+    publication_deadline_jst:"2026-12-12T05:00:00+09:00",files,manifest_url:"/"+dir+"manifest.json"};
+  entry.manifest = put(dir+"manifest.json",{schema:"kyushu-daily-publication-1",target_date:target.target_date,
+    release_id:entry.release_id,forecasts:[{slot:"0900"}],published_files:files});
+  const pointer = put("latest/0900.json",entry);
+  const status = {schema:"kyushu-pages-status-1",frontend_sha256:frontend,slots:{"0900":{
+    valid_date:entry.valid_date,release_id:entry.release_id,quality:entry.quality,model:entry.model,
+    initial_time_jst:entry.initial_time_jst,generated_at_jst:entry.weather_generated_time_jst,
+    image_generated_at_jst:entry.image_generated_time_jst,pointer},"1400":null}};
+  put("status.json",status);
+  const fetcher = async url => {
+    const item = inventory.get(new URL(url).pathname.slice(1));
+    return item ? new Response(item.body,{headers:{"Content-Type":item.media_type}}) : new Response(null,{status:404});
+  };
+  const receipt = "public-readback-2026-12-12-0900-"+hash(origin).slice(0,16);
+  const options = {fetcher, now,hasReceipt:async name => name === receipt};
+  assert.equal((await verifyDeadline(target,origin,options)).status,"DELIVERED_BY_DEADLINE");
+  const knownAnalytics = "<script type=\"module\" src=\"https://static.cloudflareinsights.com/beacon.min.js/vce701823e78c4301a35b7e07294d87301792088814092\" integrity=\"sha512-UKNk8GbxkABxKcXYuLkO16EleLGUkcvJWtpSNmExE0Too3ZaFAxTscNWEc1OdAv5/BikHawapSCaiD2XCmp+Bw==\" data-cf-beacon='{\"version\":\"2024.11.0\",\"token\":\"95f71c67cb5a41d3ab040fe18f7bcaa4\",\"r\":1,\"spa\":2}' crossorigin=\"anonymous\"></script>\n";
+  const html = beacon => "fixture\n" + beacon + "</body>\n</html>\n";
+  put("",html(knownAnalytics),"text/html");
+  assert.equal((await verifyDeadline(target,origin,options)).status,"DELIVERED_BY_DEADLINE");
+  put("",html(knownAnalytics.replace(/beacon\.min\.js\/[^"]+/, "beacon.min.js/unknown")),"text/html");
+  await assert.rejects(verifyDeadline(target,origin,options),/PUBLIC_VIEWER_MISMATCH/);
+  put("",html(knownAnalytics),"text/html");
+  await assert.rejects(verifyDeadline(target,origin,{...options,hasReceipt:async () => false}),/ON_TIME_RECEIPT_UNCONFIRMED/);
+  await assert.rejects(verifyDeadline(target,origin,{...options,now:() => now()+86400_000}),/EXPIRED_DEADLINE_OCCURRENCE/);
+  put(dir+"png","bad","image/png");
+  await assert.rejects(verifyDeadline(target,origin,options),/PUBLIC_ASSET_MISMATCH/);
+  put("status.json",{...status,slots:{"0900":{...status.slots["0900"],valid_date:"2026-12-11"}}});
+  await assert.rejects(verifyDeadline(target,origin,options),/EDITION_NOT_PUBLISHED/);
+});
+
+test("both deadline occurrences use the airport cron even if airport dispatch is disabled", async t => {
+  const seen = [];
+  const mark = Date.parse("2026-12-11T20:00:00Z");
+  t.mock.method(Date, "now", () => mark + 1000);
+  t.mock.method(globalThis, "fetch", async url => {
+    seen.push(new URL(url).pathname);
+    return json({schema:"kyushu-pages-status-1", slots:{"0900":null,"1400":null}});
+  });
+  t.mock.method(console, "log", () => {});
+  await assert.rejects(worker.scheduled({cron:"0,20,40 * * * *",scheduledTime:mark}, env), /EDITION_NOT_PUBLISHED/);
+  assert.deepEqual(seen, ["/status.json"]);
+  const later = Date.parse("2026-12-12T01:00:00Z");
+  t.mock.method(Date, "now", () => later + 1000);
+  await assert.rejects(worker.scheduled({cron:"0,20,40 * * * *",scheduledTime:later}, env), /EDITION_NOT_PUBLISHED/);
+  assert.deepEqual(seen, ["/status.json","/status.json"]);
+});
+
+test("upper-air deadline failure does not relabel a successful airport dispatch", async t => {
+  const scheduledTime = Date.parse("2026-12-11T20:00:00Z");
+  const events = [];
+  t.mock.method(Date, "now", () => scheduledTime+1000);
+  t.mock.method(console, "log", line => events.push(JSON.parse(line)));
+  t.mock.method(globalThis, "fetch", async (url, options) => {
+    if (options.method === "POST") {
+      assert.match(String(url), /airport-forecast\.yml\/dispatches$/);
+      return json(receipt());
+    }
+    return json({schema:"kyushu-pages-status-1",slots:{"0900":null,"1400":null}});
+  });
+  await assert.rejects(worker.scheduled({cron:"0,20,40 * * * *",scheduledTime},
+    {...env,AIRPORT_FORECAST_ENABLED:"true"}), /EDITION_NOT_PUBLISHED/);
+  assert.equal(events.find(item => item.check === "public_deadline")?.status, "DEADLINE_UNCONFIRMED");
+  assert.equal(events.at(-1).status, "DISPATCH_ACCEPTED");
+  assert.equal(events.at(-1).workflow_run_id, 987);
+});
