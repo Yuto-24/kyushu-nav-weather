@@ -46,6 +46,7 @@ jobs:
           cache-dependency-path: |
             production/requirements-weather.txt
             production/requirements-renderer.txt
+            production/requirements-airport-ocr.txt
       - name: Reject repeated airport Worker occurrences
         id: occurrence
         env:
@@ -54,15 +55,27 @@ jobs:
         run: >-
           python -m production.airport_forecast.job prepare --scheduled-for "$SCHEDULED_FOR"
           --github-output "$GITHUB_OUTPUT"
-      - name: Install the existing weather runtime and Tesseract
+      - uses: actions/cache@v4
+        if: steps.occurrence.outputs.skip == 'false'
+        with:
+          path: ${{ runner.temp }}/airport-yomi-cache
+          key: ${{ runner.os }}-airport-yomi-${{ hashFiles('production/requirements-airport-ocr.txt') }}
+      - name: Install the weather runtime and airport OCR
         if: steps.occurrence.outputs.skip == 'false'
         run: |
           sudo apt-get update
           sudo apt-get install -y tesseract-ocr
-          python -m pip install -r production/requirements-weather.txt -r production/requirements-renderer.txt
+          python -m pip install --index-url https://download.pytorch.org/whl/cpu torch==2.9.1 torchvision==0.24.1
+          python -m pip install -r production/requirements-weather.txt -r production/requirements-renderer.txt -r production/requirements-airport-ocr.txt
       - name: Generate a complete Pages candidate
         if: steps.occurrence.outputs.skip == 'false'
         id: build
+        env:
+          AIRPORT_YOMITOKU: 'true'
+          HF_HOME: ${{ runner.temp }}/airport-yomi-cache
+          HF_HUB_DISABLE_XET: '1'
+          OMP_NUM_THREADS: '2'
+          MKL_NUM_THREADS: '2'
         run: |
           python -m production.airport_forecast.job build --origin "$WEATHER_ORIGIN" \
             --scheduled-for "$SCHEDULED_FOR" --output "$RUNNER_TEMP/airport-site" \
