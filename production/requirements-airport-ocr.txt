@@ -1,0 +1,2 @@
+# Airport-only CPU inference; the workflow installs matching CPU PyTorch wheels.
+yomitoku==0.16.3
