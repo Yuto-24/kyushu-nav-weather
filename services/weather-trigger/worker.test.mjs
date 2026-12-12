@@ -736,3 +736,22 @@ test("both deadline occurrences use the airport cron even if airport dispatch is
   await assert.rejects(worker.scheduled({cron:"0,20,40 * * * *",scheduledTime:later}, env), /EDITION_NOT_PUBLISHED/);
   assert.deepEqual(seen, ["/status.json","/status.json"]);
 });
+
+test("upper-air deadline failure does not relabel a successful airport dispatch", async t => {
+  const scheduledTime = Date.parse("2026-12-11T20:00:00Z");
+  const events = [];
+  t.mock.method(Date, "now", () => scheduledTime+1000);
+  t.mock.method(console, "log", line => events.push(JSON.parse(line)));
+  t.mock.method(globalThis, "fetch", async (url, options) => {
+    if (options.method === "POST") {
+      assert.match(String(url), /airport-forecast\.yml\/dispatches$/);
+      return json(receipt());
+    }
+    return json({schema:"kyushu-pages-status-1",slots:{"0900":null,"1400":null}});
+  });
+  await assert.rejects(worker.scheduled({cron:"0,20,40 * * * *",scheduledTime},
+    {...env,AIRPORT_FORECAST_ENABLED:"true"}), /EDITION_NOT_PUBLISHED/);
+  assert.equal(events.find(item => item.check === "public_deadline")?.status, "DEADLINE_UNCONFIRMED");
+  assert.equal(events.at(-1).status, "DISPATCH_ACCEPTED");
+  assert.equal(events.at(-1).workflow_run_id, 987);
+});

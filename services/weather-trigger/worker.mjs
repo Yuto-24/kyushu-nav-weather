@@ -390,7 +390,7 @@ export default {
   async fetch() { return new Response("Not found", { status: 404 }); },
   async scheduled(event, env) {
     const diagnostics = [];
-    let result;
+    let result, deadlineFailure;
     try {
       const options = { diagnose: record => diagnostics.push(record) };
       if (event.cron === AIRPORT_CRON) {
@@ -405,7 +405,7 @@ export default {
           console.log(JSON.stringify({check:"public_deadline", ...deadline}));
           result = request.status === "fulfilled" ? request.value : {status:"UNKNOWN", reason:failed(request)};
           if (request.status === "rejected") throw request.reason;
-          if (check.status === "rejected") throw check.reason;
+          if (check.status === "rejected") deadlineFailure = deadline.reason;
         } else result = await airport;
       } else result = await tick(env, event.scheduledTime, options);
       if (result.status === "UNKNOWN") throw new Fault("SLOT_DISPATCH_UNCONFIRMED");
@@ -416,5 +416,7 @@ export default {
     } finally {
       console.log(JSON.stringify({ ...result, diagnostics }));
     }
+    // Fail the Cron for an unverified deadline without rewriting an independent dispatch receipt.
+    if (deadlineFailure) throw new Error("Weather deadline check failed: " + deadlineFailure);
   },
 };
