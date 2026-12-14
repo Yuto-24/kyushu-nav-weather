@@ -42,21 +42,21 @@ def parse_image(airport, part, body):
     with TemporaryDirectory() as tmp:
         path=Path(tmp)/f"{airport}_P{part}.png"
         path.write_bytes(body)
-        table_reader = None
+        document_reader = None
         if os.environ.get("AIRPORT_YOMITOKU") == "true":
-            from .yomitoku_reader import read_table
-            table_reader = read_table
+            from .yomitoku_reader import read_document
+            document_reader = read_document
         try:
-            issue, rows = scan(path, table_reader=table_reader)
+            issue, rows = scan(path, document_reader=document_reader)
         except ValueError as first_error:
-            if table_reader is None:
+            if document_reader is None:
                 raise
-            # Preserve the existing validated path if the new table reader
+            # Preserve the existing validated path if the document reader
             # cannot identify a usable chart. Both paths share the time checks.
             try:
                 issue, rows = scan(path)
             except ValueError as second_error:
-                raise ValueError(f"table path: {first_error}; legacy path: {second_error}") from second_error
+                raise ValueError(f"YomiToku: {first_error}; Tesseract: {second_error}") from second_error
     periods=[]
     for start,end,w in rows:
         direction,speed = map(int,w.split("/"))

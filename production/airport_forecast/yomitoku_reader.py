@@ -1,6 +1,7 @@
-"""Locate hours and sustained winds in the same recognized JMA table column."""
+"""Read a JMA chart header and table from one YomiToku inference."""
 from functools import lru_cache
 from importlib import import_module
+import re
 import unicodedata
 
 
@@ -59,7 +60,42 @@ def column_reader(tables):
     return read_pair
 
 
-def read_table(path):
+def _line(words, bounds):
+    left, top, right, bottom = bounds
+    pieces = []
+    for word in words:
+        xs, ys = zip(*word.points)
+        cx, cy = (max(xs) + min(xs)) / 2, (max(ys) + min(ys)) / 2
+        if left <= cx < right and top <= cy < bottom:
+            pieces.append((min(xs), word.content))
+    return " ".join(unicodedata.normalize("NFKC", text).strip()
+                    for _, text in sorted(pieces))
+
+
+def header(words, image, airport, part):
+    title = _line(words, (45, 8, 1000, 43))
+    if airport == "RJFG" and re.fullmatch(
+        rf"RJFG\s+AERODROME\s+SEQUENTIAL\s+WEATHER\s+INFORMATION\s+Part\s*{part}"
+        r"\s*\(\s*AUTO\s*\)",
+        title,
+    ):
+        return _line(words, (805, 39, 1165, 65)), False
+    match = re.fullmatch(
+        rf"{re.escape(airport)}\s+AERODROME\s+SEQUENTIAL\s+FORECAST\s+Part\s*{part}\s*(\(\s*AMD\s*\))?",
+        title,
+    )
+    if not match:
+        raise ValueError(f"unreadable or mismatched chart title: {title!r}")
+    amd = bool(match[1])
+    # The template places the amendment suffix to the right of the Part digit.
+    # An OCR that drops the whole suffix must not treat an AMD as a regular chart.
+    suffix_ink = image.crop((635, 8, 730, 43)).convert("L").getextrema()[0] < 118
+    if suffix_ink != amd:
+        raise ValueError("amendment title does not match image")
+    return _line(words, (805, 39, 1165, 65)), amd
+
+
+def read_document(path, chart_image, airport, part):
     import cv2
 
     image = cv2.imread(str(path))
@@ -72,4 +108,5 @@ def read_table(path):
         result, _, _ = detector(image)
     except (RuntimeError, OSError, ValueError) as exc:
         raise ValueError("YomiToku recognition failed: " + type(exc).__name__) from exc
-    return column_reader(result.tables)
+    issue, amd = header(result.words, chart_image, airport, part)
+    return issue, amd, column_reader(result.tables)
