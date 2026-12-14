@@ -29,7 +29,7 @@ def check_column_time(marks, end, fmt, column, *, pad_regular_hour=False):
         raise ValueError(f"column date mismatch: {column}: {marks!r}, expected {end.isoformat()}")
 
 
-def scan(path, *, table_reader=None):
+def scan(path, *, document_reader=None):
     a, part_text = path.stem.split("_P")
     part = int(part_text)
     im = Image.open(path).convert("RGB")
@@ -40,20 +40,24 @@ def scan(path, *, table_reader=None):
     pp = a == "RJFG"
     hy0,hy1 = (84,102) if pp else (91,109)
     wy0,wy1 = (178,195) if pp else (183,202)
-    if read(im,(47,8,124,43),"ABCDEFGHIJKLMNOPQRSTUVWXYZ") != a:
-        raise ValueError("airport mismatch")
-    issue = read(im,(805 if not pp else 830,43 if pp else 46,1165,67))
-    if pp:
-        clock = read(im,(947,43,1030,61),"0123456789UTC")
-        issue = re.sub(r"^(ISSUED\s+TIME\s+)\S+(?=\s+\d{1,2}\s)", lambda m: m[1]+clock, issue)
+    read_pair = None
+    if document_reader is not None:
+        issue, amd, read_pair = document_reader(path, im, a, part)
+    else:
+        if read(im,(47,8,124,43),"ABCDEFGHIJKLMNOPQRSTUVWXYZ") != a:
+            raise ValueError("airport mismatch")
+        issue = read(im,(805 if not pp else 830,43 if pp else 46,1165,67))
+        if pp:
+            clock = read(im,(947,43,1030,61),"0123456789UTC")
+            issue = re.sub(r"^(ISSUED\s+TIME\s+)\S+(?=\s+\d{1,2}\s)", lambda m: m[1]+clock, issue)
+        title = read(im,(46,10,1000,40))
+        amd = bool(re.search(r"Part[12]\s*\(AMD\)",title))
+        if "AMD" in title and not re.search(rf"Part{part}\s*\(AMD\)",title):
+            raise ValueError(f"amendment header mismatch: {title!r}")
     m = re.fullmatch(r"ISSUED\s+TIME\s+([0-9O]{4})\s*UTC\s+([0-9O]{1,2})\s+([A-Z]{3})\s+(\d{4})", issue)
     if not m:
         raise ValueError(f"issue time unreadable: {issue!r}")
     stamp = datetime.strptime(" ".join((m[1].replace("O","0"), m[2].replace("O","0"), m[3], m[4])) , "%H%M %d %b %Y").replace(tzinfo=timezone.utc)
-    title = read(im,(46,10,1000,40))
-    amd = bool(re.search(r"Part[12]\s*\(AMD\)",title))
-    if "AMD" in title and not re.search(rf"Part{part}\s*\(AMD\)",title):
-        raise ValueError(f"amendment header mismatch: {title!r}")
     # Positions are measured from the actual separators rather than assuming
     # all Part 1 charts have 12 columns. The AMD sample has only 8.
     splits=[]
@@ -73,7 +77,6 @@ def scan(path, *, table_reader=None):
         cycle = (stamp + timedelta(hours=1)).replace(minute=0)
         if cycle.hour not in (0,6,12,18) or stamp.minute != 5:
             raise ValueError("unverified Part1 cycle formula")
-    read_pair = table_reader(path) if table_reader and not amd else None
     data = []
     for i in range(size):
         x0,x1=edges[i:i+2]
