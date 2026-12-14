@@ -64,6 +64,27 @@ class ChartReaderTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "mismatched chart title"):
             header([issue, amended], img, "RJFU", 1)
 
+    def test_tanegashima_auto_header_is_not_an_amendment(self):
+        from PIL import Image, ImageDraw
+        from .yomitoku_reader import header
+
+        img = Image.new("RGB", (1200, 780), "white")
+        ImageDraw.Draw(img).rectangle((643, 20, 675, 33), fill="black")
+        issue = SimpleNamespace(
+            content="ISSUED TIME 0505UTC 14 DEC 2026",
+            points=[(835, 41), (1139, 41), (1139, 59), (835, 59)],
+        )
+        for part in (1, 2):
+            title = SimpleNamespace(
+                content=f"RJFG AERODROME SEQUENTIAL WEATHER INFORMATION Part{part} (AUTO)",
+                points=[(57, 14), (845, 14), (845, 35), (57, 35)],
+            )
+            self.assertEqual(header([issue, title], img, "RJFG", part), (issue.content, False))
+            with self.assertRaisesRegex(ValueError, "mismatched chart title"):
+                header([issue, title], img, "RJFG", 3 - part)
+            with self.assertRaisesRegex(ValueError, "mismatched chart title"):
+                header([issue, title], img, "RJFM", part)
+
     def test_amd_document_does_not_repeat_ocr_and_still_validates_columns(self):
         from pathlib import Path
         from tempfile import TemporaryDirectory

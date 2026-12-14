@@ -74,6 +74,12 @@ def _line(words, bounds):
 
 def header(words, image, airport, part):
     title = _line(words, (45, 8, 1000, 43))
+    if airport == "RJFG" and re.fullmatch(
+        rf"RJFG\s+AERODROME\s+SEQUENTIAL\s+WEATHER\s+INFORMATION\s+Part\s*{part}"
+        r"\s*\(\s*AUTO\s*\)",
+        title,
+    ):
+        return _line(words, (805, 39, 1165, 65)), False
     match = re.fullmatch(
         rf"{re.escape(airport)}\s+AERODROME\s+SEQUENTIAL\s+FORECAST\s+Part\s*{part}\s*(\(\s*AMD\s*\))?",
         title,
