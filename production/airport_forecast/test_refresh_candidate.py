@@ -26,31 +26,34 @@ class RefreshTest(unittest.TestCase):
         previous_issue = "2026-12-17T17:05:00+00:00"
         prior = dict(airport="RJFT", issue_time=previous_issue, start=first.isoformat(),
                      end=second.isoformat(), direction_true=310, speed_kt=13)
-        cache = {f"{a}_P{p}": dict(periods=[], etag="old") for a in AIRPORTS for p in (1, 2)}
-        cache["RJFT_P1"].update(issue_time=previous_issue, sha256="old", periods=[prior])
+        cache = {f"{a}_P{p}": dict(periods=[], etag="old", sha256="old") for a in AIRPORTS for p in (1, 2)}
+        cache["RJFT_P1"].update(issue_time=previous_issue, periods=[prior])
 
         # Synthetic grid and OCR results. The rejected Dec 18 Part 1 image is unavailable.
         grid = Image.new("RGB", (1200, 780), "white")
         draw = ImageDraw.Draw(grid)
         for x in range(218, 1143, 77):
-            draw.line((x, 93, x, 106), fill="black")
+            draw.line((x, 87, x, 106), fill="black")
         png = BytesIO()
         grid.save(png, "PNG")
 
-        def fetch(url, etag):
-            return (png.getvalue(), "new") if url == image_url("RJFT", 1) else (None, etag)
+        def replay(clock, *, airport="RJFT", title_error=None):
+            def fetch(url, etag):
+                return (png.getvalue(), "new") if url == image_url(airport, 1) else (None, etag)
 
-        def update(state, instant):
-            return refresh_charts(state, instant, fetch_image=fetch)
+            def update(state, instant):
+                return refresh_charts(state, instant, fetch_image=fetch)
 
-        def replay(clock, *, title_error=None):
             issue = f"ISSUED TIME {clock}UTC 17 DEC 2026"
+            readings = [airport, issue, "Part1"]
+            if airport == "RJFG":
+                readings.insert(2, f"{clock}UTC")
             pairs = Mock(side_effect=[(f"{h:02}", f"180/{h:02}") for h in range(1, 13)])
             with (
                 patch.dict("os.environ", {"AIRPORT_YOMITOKU": "true"}),
                 patch("production.airport_forecast.yomitoku_reader.read_document",
                       return_value=(issue, False, pairs), side_effect=title_error),
-                patch("production.airport_forecast.chart_reader.read", side_effect=["RJFT", issue, "Part1"]),
+                patch("production.airport_forecast.chart_reader.read", side_effect=readings),
             ):
                 return refresh(now, cache, [surface], refresh_input=update)
 
@@ -71,9 +74,17 @@ class RefreshTest(unittest.TestCase):
                 self.assertEqual(errors["RJFT_P1"].count(stamp), 2)
 
         # The fallback timestamp must survive the chart error length limit.
-        title_error = ValueError("unreadable or mismatched chart title: 'RJFT AERODROME SEQUENTJAL FORECAST Part1'")
-        _, _, errors = replay("2306", title_error=title_error)
-        self.assertIn("2026-12-17T23:06Z", errors["RJFT_P1"])
+        for airport, title in (
+            ("RJFT", "RJFT AERODROME SEQUENTJAL FORECAST Part1"),
+            ("RJFG", "RJFG AERODROME SEQUENTJAL WEATHER INFORMATION Part1 (AUTO)"),
+        ):
+            with self.subTest(airport=airport):
+                title_error = ValueError(f"unreadable or mismatched chart title: {title!r}")
+                _, _, errors = replay("2306", airport=airport, title_error=title_error)
+                reason = errors[f"{airport}_P1"].removeprefix("ValueError: ")
+                self.assertLessEqual(len(reason), 160)
+                self.assertIn("YomiToku: unreadable or mismatched chart title", reason)
+                self.assertIn("Tesseract: unverified Part1 cycle formula (OCR 2026-12-17T23:06Z)", reason)
 
     def test_update_window_boundary(self):
         self.assertEqual(target_date(START-timedelta(seconds=1)),date(2026,12,10))
