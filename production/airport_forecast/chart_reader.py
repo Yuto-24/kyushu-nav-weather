@@ -76,7 +76,7 @@ def scan(path, *, document_reader=None):
     if part == 1 and not amd:
         cycle = (stamp + timedelta(hours=1)).replace(minute=0)
         if cycle.hour not in (0,6,12,18) or stamp.minute != 5:
-            raise ValueError("unverified Part1 cycle formula")
+            raise ValueError(f"unverified Part1 cycle formula (OCR {stamp:%Y-%m-%dT%H:%MZ})")
     data = []
     for i in range(size):
         x0,x1=edges[i:i+2]

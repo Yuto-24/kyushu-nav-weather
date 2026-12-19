@@ -14,6 +14,7 @@ from .chart_reader import scan
 BASE = "https://www.data.jma.go.jp/airinfo/data/pict/taf"
 PARTS = {1:"QMCD98",2:"QMCJ98"}
 PNG = b"\x89PNG\r\n\x1a\n"
+MAX_CHART_REASON = 160
 
 def image_url(airport, part):
     if airport not in AIRPORTS or part not in PARTS:
@@ -56,7 +57,14 @@ def parse_image(airport, part, body):
             try:
                 issue, rows = scan(path)
             except ValueError as second_error:
-                raise ValueError(f"YomiToku: {first_error}; Tesseract: {second_error}") from second_error
+                first = " ".join(f"YomiToku: {first_error}".split())
+                fallback = " ".join(f"; Tesseract: {second_error}".split())
+                # A cycle error including its UTC stamp fits in either half.
+                # Let a longer title use any space the fallback doesn't need.
+                limit = max(MAX_CHART_REASON // 2, MAX_CHART_REASON - len(fallback))
+                if len(first) > limit:
+                    first = first[:limit - 1] + "…"
+                raise ValueError(first + fallback) from second_error
     periods=[]
     for start,end,w in rows:
         direction,speed = map(int,w.split("/"))
@@ -116,7 +124,7 @@ def refresh_charts(previous, as_of, *, fetch_image=get_image, parse=parse_image)
             except (OSError, URLError, ValueError, CalledProcessError) as e:
                 # No bad response or stale revision can replace an accepted chart.
                 if isinstance(e, ValueError):
-                    reason = " ".join(str(e).split())[:160]
+                    reason = " ".join(str(e).split())[:MAX_CHART_REASON]
                     problems[key] = f"ValueError: {reason}" if reason else "ValueError"
                 else:
                     problems[key] = type(e).__name__

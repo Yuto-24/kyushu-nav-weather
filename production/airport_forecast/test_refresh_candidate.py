@@ -1,6 +1,11 @@
 import unittest
 from datetime import date, datetime, timedelta
-from .forecast import JST, hours, make_payload
+from io import BytesIO
+from unittest.mock import Mock, patch
+
+from PIL import Image, ImageDraw
+
+from .forecast import AIRPORTS, JST, UTC, hours, make_payload
 from .jma_images import image_url, keep_uncovered, refresh_charts
 from .refresh_candidate import refresh, target_date
 
@@ -13,6 +18,74 @@ SAMPLE=dict(u=0,v=-3,temp_k=287.15,mslp_pa=102506)
 
 
 class RefreshTest(unittest.TestCase):
+    def test_regular_part1_issue_time_at_utc_midnight_rollover(self):
+        now = datetime(2026, 12, 18, 8, 20, tzinfo=JST)
+        first, second = hours(now.date())[:2]
+        surface = make_payload(now.date(), datetime(2026, 12, 17, 18, tzinfo=UTC),
+                               {("RJFT", first): SAMPLE, ("RJFT", second): SAMPLE})
+        previous_issue = "2026-12-17T17:05:00+00:00"
+        prior = dict(airport="RJFT", issue_time=previous_issue, start=first.isoformat(),
+                     end=second.isoformat(), direction_true=310, speed_kt=13)
+        cache = {f"{a}_P{p}": dict(periods=[], etag="old", sha256="old") for a in AIRPORTS for p in (1, 2)}
+        cache["RJFT_P1"].update(issue_time=previous_issue, periods=[prior])
+
+        # Synthetic grid and OCR results. The rejected Dec 18 Part 1 image is unavailable.
+        grid = Image.new("RGB", (1200, 780), "white")
+        draw = ImageDraw.Draw(grid)
+        for x in range(218, 1143, 77):
+            draw.line((x, 87, x, 106), fill="black")
+        png = BytesIO()
+        grid.save(png, "PNG")
+
+        def replay(clock, *, airport="RJFT", title_error=None):
+            def fetch(url, etag):
+                return (png.getvalue(), "new") if url == image_url(airport, 1) else (None, etag)
+
+            def update(state, instant):
+                return refresh_charts(state, instant, fetch_image=fetch)
+
+            issue = f"ISSUED TIME {clock}UTC 17 DEC 2026"
+            readings = [airport, issue, "Part1"]
+            if airport == "RJFG":
+                readings.insert(2, f"{clock}UTC")
+            pairs = Mock(side_effect=[(f"{h:02}", f"180/{h:02}") for h in range(1, 13)])
+            with (
+                patch.dict("os.environ", {"AIRPORT_YOMITOKU": "true"}),
+                patch("production.airport_forecast.yomitoku_reader.read_document",
+                      return_value=(issue, False, pairs), side_effect=title_error),
+                patch("production.airport_forecast.chart_reader.read", side_effect=readings),
+            ):
+                return refresh(now, cache, [surface], refresh_input=update)
+
+        display, charts, errors = replay("2305")
+        self.assertEqual(errors, {})
+        self.assertEqual(charts["RJFT_P1"]["issue_time"], "2026-12-17T23:05:00+00:00")
+        self.assertEqual([(r["time"], r["wind"]) for r in display["forecasts"]],
+                         [("0900", "19001"), ("1000", "19002")])
+
+        for clock in ("2304", "2306", "2308", "2205"):
+            with self.subTest(clock=clock):
+                display, charts, errors = replay(clock)
+                self.assertEqual(charts, cache)
+                kept, uncovered = display["forecasts"]
+                self.assertEqual((kept["wind"], kept["wind_issue_time"]), ("32013", previous_issue))
+                self.assertEqual(uncovered, surface["forecasts"][1])
+                stamp = f"2026-12-17T{clock[:2]}:{clock[2:]}Z"
+                self.assertEqual(errors["RJFT_P1"].count(stamp), 2)
+
+        # The fallback timestamp must survive the chart error length limit.
+        for airport, title in (
+            ("RJFT", "RJFT AERODROME SEQUENTJAL FORECAST Part1"),
+            ("RJFG", "RJFG AERODROME SEQUENTJAL WEATHER INFORMATION Part1 (AUTO)"),
+        ):
+            with self.subTest(airport=airport):
+                title_error = ValueError(f"unreadable or mismatched chart title: {title!r}")
+                _, _, errors = replay("2306", airport=airport, title_error=title_error)
+                reason = errors[f"{airport}_P1"].removeprefix("ValueError: ")
+                self.assertLessEqual(len(reason), 160)
+                self.assertIn("YomiToku: unreadable or mismatched chart title", reason)
+                self.assertIn("Tesseract: unverified Part1 cycle formula (OCR 2026-12-17T23:06Z)", reason)
+
     def test_update_window_boundary(self):
         self.assertEqual(target_date(START-timedelta(seconds=1)),date(2026,12,10))
         self.assertEqual(target_date(START),DAY)
