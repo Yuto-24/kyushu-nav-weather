@@ -11,7 +11,19 @@ from PIL import Image, ImageOps
 
 def read(image, box, whitelist=None):
     cropped = ImageOps.grayscale(image.crop(box)).point(lambda v: 0 if v < 118 else 255)
-    cropped = ImageOps.expand(cropped.resize((cropped.width * 3, cropped.height * 3)), border=15, fill=255)
+    return _tesseract(cropped.resize((cropped.width * 3, cropped.height * 3)), whitelist)
+
+
+def reread_issue(image, airport):
+    # Isolate the whole ISSUED TIME line, excluding the credit below AUTO charts.
+    top = 41 if airport == "RJFG" else 45
+    line = ImageOps.grayscale(image.crop((824, top, 1151, top + 19)))
+    enlarged = line.resize((line.width * 5, line.height * 5), Image.Resampling.LANCZOS)
+    return _tesseract(enlarged.point(lambda v: 0 if v < 128 else 255))
+
+
+def _tesseract(cropped, whitelist=None):
+    cropped = ImageOps.expand(cropped, border=15, fill=255)
     stream = BytesIO()
     cropped.save(stream, "PNG")
     cmd = ["tesseract", "stdin", "stdout", "--psm", "7"]
@@ -29,7 +41,20 @@ def check_column_time(marks, end, fmt, column, *, pad_regular_hour=False):
         raise ValueError(f"column date mismatch: {column}: {marks!r}, expected {end.isoformat()}")
 
 
-def scan(path, *, document_reader=None):
+def issue_time(issue, regular_part1):
+    m = re.fullmatch(r"ISSUED\s+TIME\s+([0-9O]{4})\s*UTC\s+([0-9O]{1,2})\s+([A-Z]{3})\s+(\d{4})", issue)
+    if not m:
+        raise ValueError(f"issue time unreadable: {issue!r}")
+    stamp = datetime.strptime(" ".join((m[1].replace("O","0"), m[2].replace("O","0"), m[3], m[4])) , "%H%M %d %b %Y").replace(tzinfo=timezone.utc)
+    cycle = None
+    if regular_part1:
+        cycle = (stamp + timedelta(hours=1)).replace(minute=0)
+        if cycle.hour not in (0,6,12,18) or stamp.minute != 5:
+            raise ValueError(f"unverified Part1 cycle formula (OCR {stamp:%Y-%m-%dT%H:%MZ})")
+    return stamp, cycle
+
+
+def scan(path, *, document_reader=None, readings=None):
     a, part_text = path.stem.split("_P")
     part = int(part_text)
     im = Image.open(path).convert("RGB")
@@ -54,10 +79,25 @@ def scan(path, *, document_reader=None):
         amd = bool(re.search(r"Part[12]\s*\(AMD\)",title))
         if "AMD" in title and not re.search(rf"Part{part}\s*\(AMD\)",title):
             raise ValueError(f"amendment header mismatch: {title!r}")
-    m = re.fullmatch(r"ISSUED\s+TIME\s+([0-9O]{4})\s*UTC\s+([0-9O]{1,2})\s+([A-Z]{3})\s+(\d{4})", issue)
-    if not m:
-        raise ValueError(f"issue time unreadable: {issue!r}")
-    stamp = datetime.strptime(" ".join((m[1].replace("O","0"), m[2].replace("O","0"), m[3], m[4])) , "%H%M %d %b %Y").replace(tzinfo=timezone.utc)
+    if readings is not None:
+        readings["yomitoku" if document_reader else "tesseract"] = issue
+    regular_part1 = part == 1 and not amd
+    try:
+        stamp, cycle = issue_time(issue, regular_part1)
+    except ValueError as original:
+        if not regular_part1 or document_reader is not None:
+            raise
+        # Retry just the issue line after the normal Tesseract path fails.
+        # Keep its original error in the bounded two-reader log on failure.
+        try:
+            retry = reread_issue(im, a)
+            if readings is not None:
+                readings["retry"] = retry
+            stamp, cycle = issue_time(retry, regular_part1)
+        except (ValueError, OSError, subprocess.CalledProcessError) as error:
+            if readings is not None:
+                readings["retry_error"] = type(error).__name__
+            raise original from error
     # Positions are measured from the actual separators rather than assuming
     # all Part 1 charts have 12 columns. The AMD sample has only 8.
     splits=[]
@@ -73,10 +113,6 @@ def scan(path, *, document_reader=None):
         or not 1<=size<=max_columns or max(width)-min(width)>4
         or (not amd and size!=max_columns)):
         raise ValueError("unrecognized column layout")
-    if part == 1 and not amd:
-        cycle = (stamp + timedelta(hours=1)).replace(minute=0)
-        if cycle.hour not in (0,6,12,18) or stamp.minute != 5:
-            raise ValueError(f"unverified Part1 cycle formula (OCR {stamp:%Y-%m-%dT%H:%MZ})")
     data = []
     for i in range(size):
         x0,x1=edges[i:i+2]

@@ -163,6 +163,7 @@ class ChartStagingTest(TestCase):
         state = json.loads((self.output / "airports/inputs.json").read_text())
         self.assertEqual(state["charts"]["RJFT_P1"]["etag"], "new-tag")
         self.assertFalse(list(self.output.rglob("*.png")))
+        self.assertFalse((self.work / "ocr").exists())
 
     def test_only_changed_image_is_read_once_and_partial_failure_keeps_prior(self):
         def fetch(url, tag):
@@ -187,6 +188,40 @@ class ChartStagingTest(TestCase):
             self.build()
         self.scanner.assert_not_called()
         self.assertFalse(self.output.exists())
+        self.assertFalse((self.work / "ocr").exists())
+
+    def test_all_ocr_inputs_and_results_are_kept_outside_pages(self):
+        def fetch(url, tag):
+            if url == self.url:
+                return b"original", "new-tag"
+            if url == self.images.image_url("RJFT", 2):
+                return b"accepted", "new-tag"
+            if url == self.images.image_url("RJFG", 1):
+                raise OSError()
+            return None, tag
+
+        self.assertTrue(self.inspect(fetch))
+        self.scanner.side_effect = [ValueError("unverified Part1 cycle formula (OCR 2026-12-10T05:06Z)"),
+                                    (self.instant, [])]
+        with patch.dict(os.environ, {"AIRPORT_YOMITOKU": "false"}):
+            report = self.build()
+        evidence = self.work / "ocr"
+        self.assertEqual(sorted(p.name for p in evidence.iterdir()),
+                         ["RJFT_P1.json", "RJFT_P1.png", "RJFT_P2.json", "RJFT_P2.png"])
+        self.assertEqual((evidence / "RJFT_P1.png").read_bytes(), b"original")
+        self.assertEqual((evidence / "RJFT_P2.png").read_bytes(), b"accepted")
+        self.assertEqual(json.loads((evidence / "RJFT_P1.json").read_text()), {
+            "airport": "RJFT", "part": 1, "sha256": hashlib.sha256(b"original").hexdigest(),
+            "as_of": self.instant.isoformat(), "error": report["chart_errors"]["RJFT_P1"],
+            "readings": {}, "accepted_issue_time": None,
+        })
+        accepted = json.loads((evidence / "RJFT_P2.json").read_text())
+        self.assertEqual(accepted["accepted_issue_time"], self.instant.isoformat())
+        self.assertIsNone(accepted["error"])
+        state = json.loads((self.output / "airports/inputs.json").read_text())
+        self.assertEqual(state["charts"]["RJFT_P1"], self.charts["RJFT_P1"])
+        self.assertFalse(list(self.output.rglob("RJFT_P*")))
+        self.assertNotIn("readings", state["charts"]["RJFT_P2"])
 
     def test_repeat_with_identical_inputs_skips_ocr_and_publication(self):
         def unchanged(url, tag):
@@ -200,6 +235,16 @@ class ChartStagingTest(TestCase):
         self.assertFalse(self.build()["changed"])
         self.scanner.assert_not_called()
         self.assertFalse(self.output.exists())
+
+    def test_evidence_write_failure_does_not_discard_a_valid_chart(self):
+        self.assertTrue(self.inspect(lambda url, tag: (b"original", "new") if url == self.url else (None, tag)))
+        (self.work / "ocr").touch()
+        with patch("builtins.print") as warning:
+            report = self.build()
+        self.assertIn("RJFT_P1.png", str(warning.call_args_list))
+        self.assertEqual(report["chart_errors"], {})
+        state = json.loads((self.output / "airports/inputs.json").read_text())
+        self.assertEqual(state["charts"]["RJFT_P1"]["etag"], "new")
 
     def test_inspection_can_run_before_installing_dependencies(self):
         program = """

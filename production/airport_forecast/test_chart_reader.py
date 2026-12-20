@@ -7,6 +7,26 @@ from .yomitoku_reader import column_reader
 
 
 class ChartReaderTest(unittest.TestCase):
+    def test_issue_retry_enlarges_and_binarizes_only_the_issue_line(self):
+        from unittest.mock import patch
+        from PIL import Image, ImageDraw, ImageOps
+        from .chart_reader import reread_issue
+
+        for airport, top in (("RJFT", 48), ("RJFG", 44)):
+            with self.subTest(airport=airport):
+                image = Image.new("RGB", (1200, 780), "white")
+                draw = ImageDraw.Draw(image)
+                draw.rectangle((835, top, 1139, top + 12), fill=(100, 100, 100))
+                draw.line((824, top + 19, 1150, top + 19), fill="black")
+                with patch("production.airport_forecast.chart_reader._tesseract") as ocr:
+                    reread_issue(image, airport)
+                line, = ocr.call_args.args
+                self.assertEqual(set(line.get_flattened_data()), {0, 255})
+                _, first, _, last = ImageOps.invert(line).getbbox()
+                self.assertLessEqual(first, 3 * 5 + 2)
+                self.assertGreaterEqual(last, 16 * 5 - 2)
+                self.assertLess(last, line.height)
+
     def test_regular_hour_padding_still_checks_the_nominated_time(self):
         expected_02 = datetime(2026, 12, 12, 2, tzinfo=timezone.utc)
         expected_20 = expected_02.replace(hour=20)
@@ -18,6 +38,40 @@ class ChartReaderTest(unittest.TestCase):
             check_column_time("2", expected_02, "%H", 2)
         with self.assertRaises(ValueError):
             check_column_time("12/2", expected_02, "%d/%H", 2)
+
+    def test_only_regular_part1_issue_failure_retries_and_keeps_all_readings(self):
+        from io import BytesIO
+        from unittest.mock import patch
+        from PIL import Image, ImageDraw
+        from .jma_images import parse_image
+
+        grid = Image.new("RGB", (1200, 780), "white")
+        for x in range(218, 1143, 77):
+            ImageDraw.Draw(grid).line((x, 93, x, 106), fill="black")
+        png = BytesIO()
+        grid.save(png, "PNG")
+        first = "ISSUED TIME 2306UTC 17 DEC 2026"
+        fallback = "ISSUED TIME 236UTC 17 DEC 2026"
+        retry = "ISSUED TIME 2307UTC 17 DEC 2026"
+        for part, amd in ((1, False), (1, True), (2, False)):
+            title = f"Part{part}" + (" (AMD)" if amd else "")
+            readings = {}
+            with (
+                self.subTest(part=part, amd=amd),
+                patch.dict("os.environ", {"AIRPORT_YOMITOKU": "true"}),
+                patch("production.airport_forecast.yomitoku_reader.read_document",
+                      return_value=(first if part == 1 and not amd else fallback, amd, None)),
+                patch("production.airport_forecast.chart_reader.read", side_effect=["RJFT", fallback, title]),
+                patch("production.airport_forecast.chart_reader.reread_issue", return_value=retry) as reread,
+            ):
+                with self.assertRaisesRegex(ValueError, "Tesseract: issue time unreadable"):
+                    parse_image("RJFT", part, png.getvalue(), readings=readings)
+                if part == 1 and not amd:
+                    reread.assert_called_once()
+                    self.assertEqual(readings, {"yomitoku": first, "tesseract": fallback, "retry": retry,
+                                                "retry_error": "ValueError"})
+                else:
+                    reread.assert_not_called()
 
     def test_hour_and_wind_have_to_be_in_the_same_unmerged_column(self):
         hour_box, wind_box = (0, 0, 20, 20), (0, 20, 20, 40)
@@ -131,7 +185,7 @@ class ChartReaderTest(unittest.TestCase):
         initialize = Mock(side_effect=ReadTimeout("private transport details"))
         issued = datetime(2026, 12, 12, 2, tzinfo=timezone.utc)
 
-        def scan(path, *, document_reader=None):
+        def scan(path, *, document_reader=None, readings=None):
             if document_reader:
                 document_reader(path, None, "RJFM", 1)
             return issued, [(issued, issued.replace(hour=3), "080/06")]

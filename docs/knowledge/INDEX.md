@@ -9,6 +9,7 @@
 | [定時公開に関する既存の設計判断](../../production/infra_reuse_notes.md) | 2026-11-24ローカル検証済み：初期時刻の更新目標、06:15の両版判定、当日内の遅延復旧、source cutoff、両版保持、公開読戻しを変更する時 |
 | [締切内の配信を確かめる条件](../../production/README.md#配信の締切判定と通知) | 遅着・補完・再実行の際に、公開先の現在の状態と締切内の読戻し証跡を照合する時 |
 | [MSM/GSMの取得と計算](../../production/WEATHER_PIPELINE.md) | Run選択、締切時点の入手可能性、補間、地形除外を変更する時 |
+| [種子島の発表時刻の誤読](entries/airport-issue-time.md) | verified：RJFGの通常版Part 1でTesseractが発表時刻の桁を落とす時 |
 | [Workerの補完起動](../../services/weather-trigger/README.md) | Cron、重複、遅延イベント、認証、運用状態を変更する時 |
 
 既存の正本をリンクし、同じ知見のコピーを別エントリに増やさない。

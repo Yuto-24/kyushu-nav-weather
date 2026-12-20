@@ -116,7 +116,7 @@ def assemble(origin, output, instant, *, work=None, acquire_surface=acquire):
 
     def refresh_input(_previous, as_of):
         return apply_charts(manifest["charts"], manifest["problems"],
-                            staged_updates(work, manifest["pending"]), as_of)
+                            staged_updates(work, manifest["pending"]), as_of, evidence_dir=work / "ocr")
 
     return build_candidate(origin, output, instant, prior_dir, base, acquire_surface, refresh_input)
 

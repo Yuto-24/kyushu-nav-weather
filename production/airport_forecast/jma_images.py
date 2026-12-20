@@ -1,5 +1,6 @@
 """Read the two static JMA forecast images for each airport, including replacements."""
 import hashlib
+import json
 import os
 from subprocess import CalledProcessError
 from datetime import datetime, timezone
@@ -38,7 +39,7 @@ def get_image(url, etag):
             return None,etag
         raise
 
-def parse_image(airport, part, body):
+def parse_image(airport, part, body, *, readings=None):
     from .chart_reader import scan
     with TemporaryDirectory() as tmp:
         path=Path(tmp)/f"{airport}_P{part}.png"
@@ -48,14 +49,14 @@ def parse_image(airport, part, body):
             from .yomitoku_reader import read_document
             document_reader = read_document
         try:
-            issue, rows = scan(path, document_reader=document_reader)
+            issue, rows = scan(path, document_reader=document_reader, readings=readings)
         except ValueError as first_error:
             if document_reader is None:
                 raise
             # Preserve the existing validated path if the document reader
             # cannot identify a usable chart. Both paths share the time checks.
             try:
-                issue, rows = scan(path)
+                issue, rows = scan(path, readings=readings)
             except ValueError as second_error:
                 first = " ".join(f"YomiToku: {first_error}".split())
                 fallback = " ".join(f"; Tesseract: {second_error}".split())
@@ -126,14 +127,29 @@ def collect_charts(previous, *, fetch_image=None):
     return out, problems, updates
 
 
-def apply_charts(out, problems, updates, as_of, *, parse=parse_image):
+def save_evidence(path, body):
+    try:
+        path.parent.mkdir(exist_ok=True)
+        path.write_bytes(body)
+    except OSError as error:
+        # Diagnostic storage must not stop an otherwise valid refresh.
+        print(f"Could not save OCR evidence {path.name}: {type(error).__name__}")
+
+
+def apply_charts(out, problems, updates, as_of, *, parse=None, evidence_dir=None):
     if as_of.utcoffset() is None:
         raise ValueError("refresh time needs timezone")
     for airport, part, digest, etag, body in updates:
         key = f"{airport}_P{part}"
         old = out.get(key)
+        readings = {}
+        if evidence_dir is not None:
+            save_evidence(evidence_dir / f"{key}.png", body)
         try:
-            issue,periods=parse(airport,part,body)
+            if parse is None:
+                issue, periods = parse_image(airport, part, body, readings=readings)
+            else:
+                issue, periods = parse(airport, part, body)
             if issue>as_of.astimezone(timezone.utc):
                 raise ValueError("chart issue time in future")
             if old and issue < datetime.fromisoformat(old["issue_time"]):
@@ -143,10 +159,16 @@ def apply_charts(out, problems, updates, as_of, *, parse=parse_image):
             out[key]=dict(sha256=digest,etag=etag,issue_time=issue.isoformat(),periods=merged)
         except (OSError, URLError, ValueError, CalledProcessError) as error:
             problems[key] = chart_problem(error)
+        if evidence_dir is not None:
+            save_evidence(evidence_dir / f"{key}.json", json.dumps({
+                "airport": airport, "part": part, "sha256": digest, "as_of": as_of.isoformat(),
+                "readings": readings, "error": problems.get(key),
+                "accepted_issue_time": None if key in problems else out[key]["issue_time"],
+            }).encode())
     return out, problems
 
 
-def refresh_charts(previous, as_of, *, fetch_image=get_image, parse=parse_image):
+def refresh_charts(previous, as_of, *, fetch_image=get_image, parse=None):
     """Return successfully validated charts and names of any sources not refreshed."""
     if as_of.utcoffset() is None:
         raise ValueError("refresh time needs timezone")
