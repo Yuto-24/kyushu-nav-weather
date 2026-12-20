@@ -1,6 +1,7 @@
 """Refresh the airport forecast without changing existing 0900/1400 editions."""
 from argparse import ArgumentParser
 from datetime import datetime, timedelta
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -71,36 +72,83 @@ def acquire(day, as_of, previous, *, download=None, decode=None):
     return payload, files, failures
 
 
-def assemble(origin, output, instant, *, acquire_surface=acquire, refresh_inputs=refresh):
-    with TemporaryDirectory(prefix="airport-pages-") as work:
-        prior_dir = Path(work) / "prior"
-        prior = pages.restore_previous(origin, prior_dir)
-        state_path = prior_dir / "airports" / "inputs.json"
-        previous = json.loads(state_path.read_text()) if state_path.exists() else {}
-        day = target_date(instant)
-        surface, sources, source_errors = acquire_surface(day, instant, previous)
-        display, charts, chart_errors = refresh_inputs(instant, previous.get("charts", {}), [surface])
-        state = {"surface": surface, "files": sources, "charts": charts}
-        files = {"airports/index.html": Path(__file__).with_name("index.html").read_bytes(),
-                 "airports/latest.json": pages.common.json_bytes(display),
-                 "airports/inputs.json": pages.common.json_bytes(state)}
-        changed = any(not (prior_dir / path).is_file() or (prior_dir / path).read_bytes() != body
-                      for path, body in files.items())
-        if changed:
-            snapshot = pages.local_snapshot(prior_dir)
-            # Preserve exactly what existing deployment exposes through config.json.
-            root = pages.HTTPReader(origin)
-            config_body = root("config.json", pages.MAX_FRONTEND_BYTES)
-            pages.check_frontend("config.json", config_body, snapshot.status["frontend_sha256"]["config.json"],
-                                 allow_analytics=False)
-            config = pages.json_object(config_body)
-            status_body = root("status.json", pages.MAX_STATUS_BYTES)
-            pages.require(status_body == snapshot.files["status.json"], "Publication changed during airport generation")
-            build_pages([], output, previous_dir=prior_dir, airport_files=files,
-                        automatic_updates_enabled=config["automatic_updates_enabled"])
-        return {"changed": changed, "target_date": day.isoformat(),
-                "base": prior["deployment_id"], "cells": len(display["forecasts"]),
-                "chart_errors": chart_errors, "source_errors": source_errors}
+def prior_inputs(prior_dir):
+    state_path = prior_dir / "airports" / "inputs.json"
+    return json.loads(state_path.read_text()) if state_path.exists() else {}
+
+
+def inspect_charts(origin, work):
+    from .jma_images import collect_charts
+    work.mkdir()
+    prior_dir = work / "prior"
+    prior = pages.restore_previous(origin, prior_dir)
+    charts, problems, updates = collect_charts(prior_inputs(prior_dir).get("charts", {}))
+    pending = []
+    for index, (airport, part, digest, etag, body) in enumerate(updates):
+        (work / f"{index}.png").write_bytes(body)
+        pending.append([airport, part, digest, etag])
+    manifest = dict(base=prior["deployment_id"], charts=charts, problems=problems, pending=pending)
+    (work / "charts.json").write_text(json.dumps(manifest))
+    return bool(pending)
+
+
+def staged_updates(work, pending):
+    for index, (airport, part, digest, etag) in enumerate(pending):
+        body = (work / f"{index}.png").read_bytes()
+        if hashlib.sha256(body).hexdigest() != digest:
+            raise JobError("Staged chart changed before OCR")
+        yield airport, part, digest, etag, body
+
+
+def assemble(origin, output, instant, *, work=None, acquire_surface=acquire):
+    if work is None:
+        with TemporaryDirectory(prefix="airport-pages-") as tmp:
+            prior_dir = Path(tmp) / "prior"
+            prior = pages.restore_previous(origin, prior_dir)
+            return build_candidate(origin, output, instant, prior_dir, prior["deployment_id"], acquire_surface)
+
+    from .jma_images import apply_charts
+    prior_dir = work / "prior"
+    manifest = json.loads((work / "charts.json").read_text())
+    base = pages.local_snapshot(prior_dir).status["deployment_id"]
+    if manifest["base"] != base:
+        raise JobError("Staged charts belong to a different publication")
+
+    def refresh_input(_previous, as_of):
+        return apply_charts(manifest["charts"], manifest["problems"],
+                            staged_updates(work, manifest["pending"]), as_of)
+
+    return build_candidate(origin, output, instant, prior_dir, base, acquire_surface, refresh_input)
+
+
+def build_candidate(origin, output, instant, prior_dir, base, acquire_surface, refresh_input=None):
+    previous = prior_inputs(prior_dir)
+    day = target_date(instant)
+    surface, sources, source_errors = acquire_surface(day, instant, previous)
+    display, charts, chart_errors = refresh(
+        instant, previous.get("charts", {}), [surface], refresh_input=refresh_input
+    )
+    state = {"surface": surface, "files": sources, "charts": charts}
+    files = {"airports/index.html": Path(__file__).with_name("index.html").read_bytes(),
+             "airports/latest.json": pages.common.json_bytes(display),
+             "airports/inputs.json": pages.common.json_bytes(state)}
+    changed = any(not (prior_dir / path).is_file() or (prior_dir / path).read_bytes() != body
+                  for path, body in files.items())
+    if changed:
+        snapshot = pages.local_snapshot(prior_dir)
+        # Preserve exactly what existing deployment exposes through config.json.
+        root = pages.HTTPReader(origin)
+        config_body = root("config.json", pages.MAX_FRONTEND_BYTES)
+        pages.check_frontend("config.json", config_body, snapshot.status["frontend_sha256"]["config.json"],
+                             allow_analytics=False)
+        config = pages.json_object(config_body)
+        status_body = root("status.json", pages.MAX_STATUS_BYTES)
+        pages.require(status_body == snapshot.files["status.json"], "Publication changed during airport generation")
+        build_pages([], output, previous_dir=prior_dir, airport_files=files,
+                    automatic_updates_enabled=config["automatic_updates_enabled"])
+    return {"changed": changed, "target_date": day.isoformat(),
+            "base": base, "cells": len(display["forecasts"]),
+            "chart_errors": chart_errors, "source_errors": source_errors}
 
 
 def skip_worker_occurrence(instant, request_id, *, repository, run_id, token):
@@ -126,8 +174,9 @@ def skip_worker_occurrence(instant, request_id, *, repository, run_id, token):
 
 def main():
     parser = ArgumentParser(description=__doc__)
-    parser.add_argument("operation", choices=("prepare", "build", "predeploy"))
+    parser.add_argument("operation", choices=("prepare", "inspect", "build", "predeploy"))
     parser.add_argument("--origin")
+    parser.add_argument("--work", type=Path)
     parser.add_argument("--output", type=Path)
     parser.add_argument("--report", type=Path)
     parser.add_argument("--scheduled-for", type=datetime.fromisoformat, required=True)
@@ -146,10 +195,16 @@ def main():
         output_values(args.github_output, {"skip": str(skip).lower()})
         print("Duplicate airport Worker occurrence skipped" if skip else "Airport occurrence admitted")
         return
+    if args.operation == "inspect":
+        if not args.origin or not args.work:
+            parser.error("inspect requires --origin and --work")
+        needs_ocr = inspect_charts(args.origin, args.work)
+        output_values(args.github_output, {"ocr": str(needs_ocr).lower()})
+        return
     if not all((args.origin, args.output, args.report)):
         parser.error("build and predeploy require --origin, --output and --report")
     if args.operation == "build":
-        report = assemble(args.origin, args.output, now)
+        report = assemble(args.origin, args.output, now, work=args.work)
         args.report.write_text(json.dumps(report))
         output_values(args.github_output, {"changed": "true" if report["changed"] else "false"})
     else:
