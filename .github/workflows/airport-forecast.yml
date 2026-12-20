@@ -104,6 +104,15 @@ jobs:
           python -m production.airport_forecast.job build --origin "$WEATHER_ORIGIN" \
             --scheduled-for "$SCHEDULED_FOR" --work "$RUNNER_TEMP/chart-inputs" --output "$RUNNER_TEMP/airport-site" \
             --report "$RUNNER_TEMP/airport-result.json" --github-output "$GITHUB_OUTPUT"
+      - name: Save original airport charts and OCR results
+        if: ${{ !cancelled() && steps.charts.outputs.ocr == 'true' && steps.build.outcome != 'skipped' }}
+        uses: actions/upload-artifact@v4
+        continue-on-error: true
+        with:
+          name: airport-ocr-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/chart-inputs/ocr/
+          retention-days: 7
+          if-no-files-found: warn
       - uses: actions/setup-node@v4
         if: inputs.publish && steps.build.outputs.changed == 'true'
         with:

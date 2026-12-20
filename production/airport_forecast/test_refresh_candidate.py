@@ -37,7 +37,7 @@ class RefreshTest(unittest.TestCase):
         png = BytesIO()
         grid.save(png, "PNG")
 
-        def replay(clock, *, airport="RJFT", title_error=None):
+        def replay(clock, *, airport="RJFT", title_error=None, retry=None, first_pair=("01", "180/01")):
             def fetch(url, etag):
                 return (png.getvalue(), "new") if url == image_url(airport, 1) else (None, etag)
 
@@ -48,20 +48,44 @@ class RefreshTest(unittest.TestCase):
             readings = [airport, issue, "Part1"]
             if airport == "RJFG":
                 readings.insert(2, f"{clock}UTC")
+            if retry is not None:
+                readings.extend(first_pair)
+                for h in range(2, 13):
+                    readings.extend((f"{h:02}", f"180/{h:02}"))
             pairs = Mock(side_effect=[(f"{h:02}", f"180/{h:02}") for h in range(1, 13)])
             with (
                 patch.dict("os.environ", {"AIRPORT_YOMITOKU": "true"}),
                 patch("production.airport_forecast.yomitoku_reader.read_document",
                       return_value=(issue, False, pairs), side_effect=title_error),
                 patch("production.airport_forecast.chart_reader.read", side_effect=readings),
+                patch("production.airport_forecast.chart_reader.reread_issue", return_value=retry or issue) as reread,
             ):
-                return refresh(now, cache, [surface], refresh_input=update)
+                result = refresh(now, cache, [surface], refresh_input=update)
+                if clock == "2305":
+                    reread.assert_not_called()
+                else:
+                    reread.assert_called_once()
+                return result
 
         display, charts, errors = replay("2305")
         self.assertEqual(errors, {})
         self.assertEqual(charts["RJFT_P1"]["issue_time"], "2026-12-17T23:05:00+00:00")
         self.assertEqual([(r["time"], r["wind"]) for r in display["forecasts"]],
                          [("0900", "19001"), ("1000", "19002")])
+
+        valid = "ISSUED TIME 2305UTC 17 DEC 2026"
+        self.assertEqual(replay("2306", retry=valid), (display, charts, errors))
+        self.assertEqual(replay("235", retry=valid), (display, charts, errors))
+        for retry, pair, reason in (
+            (valid, ("02", "180/01"), "column date mismatch"),
+            (valid, ("01", "181/01"), "unexpected direction"),
+            (valid.replace("17 DEC", "18 DEC"), ("01", "180/01"), "in future"),
+            (valid.replace("17 DEC", "16 DEC"), ("01", "180/01"), "older than accepted"),
+        ):
+            with self.subTest(retry=retry, pair=pair):
+                _, retained, problems = replay("2306", retry=retry, first_pair=pair)
+                self.assertEqual(retained, cache)
+                self.assertIn(reason, problems["RJFT_P1"])
 
         for clock in ("2304", "2306", "2308", "2205"):
             with self.subTest(clock=clock):
