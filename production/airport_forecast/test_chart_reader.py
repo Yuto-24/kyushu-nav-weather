@@ -143,7 +143,7 @@ class ChartReaderTest(unittest.TestCase):
                     "httpx2": SimpleNamespace(HTTPError=HTTPError),
                     "yomitoku": SimpleNamespace(DocumentAnalyzer=initialize),
                     "cv2": SimpleNamespace(imread=lambda path: object()),
-                }), patch("production.airport_forecast.jma_images.scan", side_effect=scan) as reader:
+                }), patch("production.airport_forecast.chart_reader.scan", side_effect=scan) as reader:
             for _ in range(2):
                 _, periods = parse_image("RJFM", 1, b"fixture")
                 self.assertEqual((periods[0]["direction_true"], periods[0]["speed_kt"]), (80, 6))
@@ -156,7 +156,7 @@ class ChartReaderTest(unittest.TestCase):
         from .jma_images import parse_image
         d = datetime(2026, 12, 12, 2, tzinfo=timezone.utc)
         with patch.dict("os.environ", {"AIRPORT_YOMITOKU": "true"}), \
-                patch("production.airport_forecast.jma_images.scan",
+                patch("production.airport_forecast.chart_reader.scan",
                       side_effect=[ValueError("table path"), (d, [(d, d.replace(hour=3), "080/06")])]) as scan:
             _, periods = parse_image("RJFM",1,b"fixture")
             self.assertEqual(periods[0]["direction_true"],80)
@@ -164,7 +164,7 @@ class ChartReaderTest(unittest.TestCase):
             self.assertIsNotNone(scan.call_args_list[0].kwargs["document_reader"])
             self.assertNotIn("document_reader",scan.call_args_list[1].kwargs)
         with patch.dict("os.environ", {"AIRPORT_YOMITOKU": "true"}), \
-                patch("production.airport_forecast.jma_images.scan",
+                patch("production.airport_forecast.chart_reader.scan",
                       side_effect=[ValueError("bad table"), ValueError("bad legacy")]):
             with self.assertRaisesRegex(ValueError, "YomiToku: bad table; Tesseract: bad legacy"):
                 parse_image("RJFM",1,b"fixture")

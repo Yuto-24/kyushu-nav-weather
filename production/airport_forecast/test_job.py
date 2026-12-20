@@ -1,16 +1,18 @@
 from datetime import datetime, timedelta
+import hashlib
+import json
 import os
 import subprocess
 import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from production.actions_job import JobError
 
-from .forecast import UTC, hours, make_payload
-from .job import acquire, skip_worker_occurrence
+from .forecast import AIRPORTS, UTC, hours, make_payload
+from .job import acquire, assemble, inspect_charts, skip_worker_occurrence
 from .refresh_candidate import target_date
 
 
@@ -104,3 +106,107 @@ class WorkerOccurrenceTest(TestCase):
             api.assert_not_called()
             with self.assertRaisesRegex(JobError, "absent from request history"):
                 self.decide()
+
+
+class ChartStagingTest(TestCase):
+    def setUp(self):
+        from production.build_pages import build_pages
+        from . import jma_images as images
+        self.images = images
+        tmp = TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.instant = datetime(2026, 12, 10, 6, tzinfo=UTC)
+        self.origin = "https://nav-test.pages.dev"
+        self.site = self.root / "site"
+        self.work = self.root / "inputs"
+        self.output = self.root / "candidate"
+        self.charts = {
+            f"{a}_P{part}": dict(sha256=hashlib.sha256(b"old").hexdigest(), etag="etag",
+                                issue_time=(self.instant - timedelta(hours=1)).isoformat(), periods=[])
+            for a in AIRPORTS for part in images.PARTS
+        }
+        build_pages([], self.site, initialize_empty=True, now=self.instant, airport_files={
+            "airports/index.html": b"<html>previous</html>",
+            "airports/latest.json": b'{"date_jst":"2026-12-11","forecasts":[]}',
+            "airports/inputs.json": json.dumps({"charts": self.charts}).encode(),
+        })
+        self.enterContext(patch("production.pages_publication.common.utc_now", return_value=self.instant))
+        self.enterContext(patch("production.pages_publication.HTTPReader.__call__",
+                                side_effect=lambda path, limit: (self.site / path).read_bytes()))
+        self.url = images.image_url("RJFT", 1)
+        self.scanner = self.enterContext(patch("production.airport_forecast.chart_reader.scan",
+                                               return_value=(self.instant, [])))
+
+    def inspect(self, response):
+        with patch.object(self.images, "get_image", response):
+            return inspect_charts(self.origin, self.work)
+
+    def build(self):
+        day = target_date(self.instant)
+        sample = dict(u=0, v=0, temp_k=287.15, mslp_pa=102506)
+        payload = make_payload(day, self.instant, {("RJFM", hours(day)[0]): sample})
+        surface = Mock(return_value=(payload, {}, []))
+        report = assemble(self.origin, self.output, self.instant, work=self.work, acquire_surface=surface)
+        surface.assert_called_once()
+        return report
+
+    def test_unchanged_images_still_allow_surface_publication(self):
+        def fetch(url, tag):
+            self.assertEqual(tag, "etag")
+            return (b"old", "new-tag") if url == self.url else (None, tag)
+        self.assertFalse(self.inspect(fetch))
+        report = self.build()
+        self.assertTrue(report["changed"])
+        self.assertEqual(report["cells"], 1)
+        self.scanner.assert_not_called()
+        state = json.loads((self.output / "airports/inputs.json").read_text())
+        self.assertEqual(state["charts"]["RJFT_P1"]["etag"], "new-tag")
+        self.assertFalse(list(self.output.rglob("*.png")))
+
+    def test_only_changed_image_is_read_once_and_partial_failure_keeps_prior(self):
+        def fetch(url, tag):
+            if url == self.images.image_url("RJFT", 2):
+                raise OSError()
+            return (b"changed", "new-tag") if url == self.url else (None, tag)
+        requests = Mock(side_effect=fetch)
+        self.assertTrue(self.inspect(requests))
+        self.scanner.assert_not_called()
+        report = self.build()
+        self.assertEqual(requests.call_count, len(self.charts))
+        self.scanner.assert_called_once()
+        self.assertEqual(report["chart_errors"], {"RJFT_P2": "OSError"})
+        state = json.loads((self.output / "airports/inputs.json").read_text())
+        self.assertEqual(state["charts"]["RJFT_P2"], self.charts["RJFT_P2"])
+        self.assertEqual(state["charts"]["RJFT_P1"]["sha256"], hashlib.sha256(b"changed").hexdigest())
+
+    def test_corrupt_stage_cannot_be_published(self):
+        self.assertTrue(self.inspect(lambda url, tag: (b"new", "tag")))
+        (self.work / "0.png").write_bytes(b"corrupted")
+        with self.assertRaisesRegex(JobError, "changed before OCR"):
+            self.build()
+        self.scanner.assert_not_called()
+        self.assertFalse(self.output.exists())
+
+    def test_repeat_with_identical_inputs_skips_ocr_and_publication(self):
+        def unchanged(url, tag):
+            return None, tag
+        self.assertFalse(self.inspect(unchanged))
+        self.assertTrue(self.build()["changed"])
+        self.site = self.output
+        self.work = self.root / "second-check"
+        self.output = self.root / "second-site"
+        self.assertFalse(self.inspect(unchanged))
+        self.assertFalse(self.build()["changed"])
+        self.scanner.assert_not_called()
+        self.assertFalse(self.output.exists())
+
+    def test_inspection_can_run_before_installing_dependencies(self):
+        program = """
+from production.airport_forecast.job import inspect_charts
+from production.airport_forecast.jma_images import collect_charts
+assert collect_charts({}, fetch_image=lambda *_: (b'new', None))[2]
+"""
+        run = subprocess.run([sys.executable, "-S", "-c", program],
+                             env={**os.environ, "PYTHONPATH": ""}, capture_output=True, text=True)
+        self.assertEqual(run.returncode, 0, run.stderr)

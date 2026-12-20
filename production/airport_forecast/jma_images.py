@@ -9,7 +9,6 @@ from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
 from .forecast import AIRPORTS, JST
-from .chart_reader import scan
 
 BASE = "https://www.data.jma.go.jp/airinfo/data/pict/taf"
 PARTS = {1:"QMCD98",2:"QMCJ98"}
@@ -40,6 +39,7 @@ def get_image(url, etag):
         raise
 
 def parse_image(airport, part, body):
+    from .chart_reader import scan
     with TemporaryDirectory() as tmp:
         path=Path(tmp)/f"{airport}_P{part}.png"
         path.write_bytes(body)
@@ -93,10 +93,17 @@ def keep_uncovered(prior, incoming, keep_since):
         kept.extend(dict(p,start=x.isoformat(),end=y.isoformat()) for x,y in segments)
     return [*kept,*incoming]
 
-def refresh_charts(previous, as_of, *, fetch_image=get_image, parse=parse_image):
-    """Return successfully validated charts and names of any sources not refreshed."""
-    if as_of.utcoffset() is None:
-        raise ValueError("refresh time needs timezone")
+def chart_problem(error):
+    if isinstance(error, ValueError):
+        reason = " ".join(str(error).split())[:MAX_CHART_REASON]
+        return f"ValueError: {reason}" if reason else "ValueError"
+    return type(error).__name__
+
+
+def collect_charts(previous, *, fetch_image=None):
+    if fetch_image is None:
+        fetch_image = get_image
+    updates = []
     out=dict(previous)
     problems={}
     for airport in AIRPORTS:
@@ -113,19 +120,34 @@ def refresh_charts(previous, as_of, *, fetch_image=get_image, parse=parse_image)
                 if old and digest==old["sha256"]:
                     out[key]=dict(old,etag=etag)
                     continue
-                issue,periods=parse(airport,part,body)
-                if issue>as_of.astimezone(timezone.utc):
-                    raise ValueError("chart issue time in future")
-                if old and issue < datetime.fromisoformat(old["issue_time"]):
-                    raise ValueError("chart publication older than accepted")
-                keep_since=as_of.astimezone(JST).replace(hour=0,minute=0,second=0,microsecond=0)
-                merged=keep_uncovered(old["periods"] if old else (),periods,keep_since)
-                out[key]=dict(sha256=digest,etag=etag,issue_time=issue.isoformat(),periods=merged)
-            except (OSError, URLError, ValueError, CalledProcessError) as e:
-                # No bad response or stale revision can replace an accepted chart.
-                if isinstance(e, ValueError):
-                    reason = " ".join(str(e).split())[:MAX_CHART_REASON]
-                    problems[key] = f"ValueError: {reason}" if reason else "ValueError"
-                else:
-                    problems[key] = type(e).__name__
-    return out,problems
+                updates.append((airport, part, digest, etag, body))
+            except (OSError, URLError, ValueError, CalledProcessError) as error:
+                problems[key] = chart_problem(error)
+    return out, problems, updates
+
+
+def apply_charts(out, problems, updates, as_of, *, parse=parse_image):
+    if as_of.utcoffset() is None:
+        raise ValueError("refresh time needs timezone")
+    for airport, part, digest, etag, body in updates:
+        key = f"{airport}_P{part}"
+        old = out.get(key)
+        try:
+            issue,periods=parse(airport,part,body)
+            if issue>as_of.astimezone(timezone.utc):
+                raise ValueError("chart issue time in future")
+            if old and issue < datetime.fromisoformat(old["issue_time"]):
+                raise ValueError("chart publication older than accepted")
+            keep_since=as_of.astimezone(JST).replace(hour=0,minute=0,second=0,microsecond=0)
+            merged=keep_uncovered(old["periods"] if old else (),periods,keep_since)
+            out[key]=dict(sha256=digest,etag=etag,issue_time=issue.isoformat(),periods=merged)
+        except (OSError, URLError, ValueError, CalledProcessError) as error:
+            problems[key] = chart_problem(error)
+    return out, problems
+
+
+def refresh_charts(previous, as_of, *, fetch_image=get_image, parse=parse_image):
+    """Return successfully validated charts and names of any sources not refreshed."""
+    if as_of.utcoffset() is None:
+        raise ValueError("refresh time needs timezone")
+    return apply_charts(*collect_charts(previous, fetch_image=fetch_image), as_of, parse=parse)
