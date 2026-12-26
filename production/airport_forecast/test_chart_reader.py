@@ -50,9 +50,9 @@ class ChartReaderTest(unittest.TestCase):
             ImageDraw.Draw(grid).line((x, 93, x, 106), fill="black")
         png = BytesIO()
         grid.save(png, "PNG")
-        first = "ISSUED TIME 2306UTC 17 DEC 2026"
+        first = "ISSUED TIME 2206UTC 17 DEC 2026"
         fallback = "ISSUED TIME 236UTC 17 DEC 2026"
-        retry = "ISSUED TIME 2307UTC 17 DEC 2026"
+        retry = "ISSUED TIME 2207UTC 17 DEC 2026"
         for part, amd in ((1, False), (1, True), (2, False)):
             title = f"Part{part}" + (" (AMD)" if amd else "")
             readings = {}
@@ -109,6 +109,8 @@ class ChartReaderTest(unittest.TestCase):
         issue = word("ISSUED TIME 0428UTC 07 DEC 2026", (832, 45, 1141, 62))
         credit = word("FUKUOKA AVIATION WEATHER SERVICE CENTER", (748, 65, 1140, 82))
         self.assertEqual(header([credit, issue, regular], img, "RJFU", 2), (issue.content, False))
+        typo = word("RJFU AERODROME SEQUENTJAL FORECAST Part2", (60, 14, 632, 37))
+        self.assertEqual(header([credit, issue, typo], img, "RJFU", 2), (issue.content, False))
         ImageDraw.Draw(img).rectangle((643, 20, 675, 33), fill="black")
         self.assertEqual(header([credit, issue, amended], img, "RJFU", 2), (issue.content, True))
         with self.assertRaisesRegex(ValueError, "amendment title"):
@@ -163,12 +165,63 @@ class ChartReaderTest(unittest.TestCase):
             self.assertEqual(pairs.call_count, 8)
             self.assertEqual(records[0][0], issue)
             self.assertEqual([end.strftime("%H") for _, end, _ in records], hours)
-            pairs.side_effect = [("04", "180/06")]
+            pairs.side_effect = [("04", "180/06")] + [(h, "180/06") for h in hours[1:]]
+            _, records = scan(path, document_reader=document)
+            self.assertEqual([end.strftime("%H") for _, end, _ in records], hours[1:])
+            pairs.side_effect = [("99", "180/06")]*8
             with self.assertRaisesRegex(ValueError, "column date mismatch"):
                 scan(path, document_reader=document)
             document.return_value = ("ISSUED TIME 428UTC 07 DEC 2026", True, pairs)
             with self.assertRaisesRegex(ValueError, "issue time unreadable"):
                 scan(path, document_reader=document)
+
+    def test_partial_part2_uses_agreeing_labels_when_first_is_unreadable(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from unittest.mock import Mock
+        from PIL import Image, ImageDraw
+        from .chart_reader import scan
+        im = Image.new("RGB", (1200, 780), "white")
+        # Slightly unequal columns remain identifiable.
+        for x in (218, 369, 526, 680, 834, 988, 1143):
+            ImageDraw.Draw(im).line((x, 93, x, 106), fill="black")
+        pairs = Mock(side_effect=[("??", "180/06"), ("18/06", "180/06"),
+                                  ("18/09", "VRB/03"), ("18/12", "220/04"),
+                                  ("18/16", "240/08"), ("18/18", "270/06")])
+        document = Mock(return_value=("ISSUED TIME 1705UTC 17 DEC 2026", False, pairs))
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "RJFO_P2.png"
+            im.save(path)
+            readings = {}
+            _, records = scan(path, document_reader=document, readings=readings)
+        self.assertEqual([(end.strftime("%d/%H"), wind) for _, end, wind in records],
+                         [("18/06", "180/06"), ("18/12", "220/04"), ("18/18", "270/06")])
+        self.assertEqual(len(readings["yomitoku_column_errors"]), 3)
+
+    def test_partial_reader_fills_only_matching_nonvariable_intervals(self):
+        from datetime import timedelta
+        from unittest.mock import patch
+        from .jma_images import parse_image
+        issued = datetime(2026, 12, 25, 23, 7, tzinfo=timezone.utc)
+        start = datetime(2026, 12, 26, tzinfo=timezone.utc)
+        def row(index, wind):
+            return start+timedelta(hours=index), start+timedelta(hours=index+1), wind
+        def scan(path, *, document_reader=None, readings=None):
+            reader = "yomitoku" if document_reader else "tesseract"
+            readings[f"{reader}_layout"] = [False, row(0,"")[1].isoformat(), 12]
+            if document_reader:
+                readings["yomitoku_column_errors"] = ["bad column", "variable wind"]
+                readings["yomitoku_variable_ends"] = [row(2,"")[1].isoformat()]
+                return issued, [row(0, "290/16"), *[row(i,"290/10") for i in range(3,12)]]
+            return issued, [row(0,"180/09"), row(1,"290/18"), row(2,"090/01")]
+        with patch.dict("os.environ", {"AIRPORT_YOMITOKU":"true"}), \
+                patch("production.airport_forecast.chart_reader.scan", side_effect=scan):
+            readings = {}
+            _, periods = parse_image("RJFO", 1, b"fixture", readings=readings)
+        self.assertEqual([(p["start"],p["direction_true"],p["speed_kt"]) for p in periods[:3]],
+                         [(row(0,"")[0].isoformat(),290,16), (row(1,"")[0].isoformat(),290,18),
+                          (row(3,"")[0].isoformat(),290,10)])
+        self.assertEqual(readings["unverified_columns"],1)
 
     def test_model_download_timeout_falls_back_to_the_legacy_reader(self):
         import sys

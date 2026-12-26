@@ -2,6 +2,7 @@
 import re
 import subprocess
 import sys
+from collections import Counter
 from datetime import datetime, timedelta, timezone
 from io import BytesIO
 from pathlib import Path
@@ -49,9 +50,31 @@ def issue_time(issue, regular_part1):
     cycle = None
     if regular_part1:
         cycle = (stamp + timedelta(hours=1)).replace(minute=0)
-        if cycle.hour not in (0,6,12,18) or stamp.minute != 5:
+        if cycle.hour not in (0,6,12,18):
             raise ValueError(f"unverified Part1 cycle formula (OCR {stamp:%Y-%m-%dT%H:%MZ})")
     return stamp, cycle
+
+
+def part2_first_end(columns, stamp):
+    # Each readable end label independently nominates the same table origin.
+    # A single unreadable/misread label must not invalidate the other columns.
+    anchors = Counter()
+    for i, (marks, _) in columns.items():
+        if not re.fullmatch(r"\d{2}/\d{2}", marks) or int(marks[3:]) >= 24:
+            continue
+        candidates = [
+            day.replace(hour=int(marks[3:]))
+            for delta in range(-31, 32)
+            for day in [(stamp + timedelta(days=delta)).replace(minute=0)]
+            if day.day == int(marks[:2])
+        ]
+        candidates.sort(key=lambda t: abs(t-stamp))
+        if candidates and (len(candidates)==1 or abs(candidates[0]-stamp)!=abs(candidates[1]-stamp)):
+            anchors[candidates[0] - timedelta(hours=3*i)] += 1
+    ranked = anchors.most_common(2)
+    if not ranked or (len(ranked)>1 and ranked[0][1]==ranked[1][1]):
+        raise ValueError("unresolved Part2 column dates")
+    return ranked[0][0]
 
 
 def scan(path, *, document_reader=None, readings=None):
@@ -110,57 +133,62 @@ def scan(path, *, document_reader=None, readings=None):
     size = len(width)
     max_columns = 12 if part==1 else 6
     if (not width or not 217<=edges[0]<=220 or not 1138<=edges[-1]<=1147
-        or not 1<=size<=max_columns or max(width)-min(width)>4
+        or not 1<=size<=max_columns or min(width)<=6
         or (not amd and size!=max_columns)):
         raise ValueError("unrecognized column layout")
-    data = []
+    reader = "yomitoku" if document_reader else "tesseract"
+    columns, failures = {}, []
     for i in range(size):
         x0,x1=edges[i:i+2]
         hour_box = (x0+3,hy0,x1-3,hy1)
         wind_box = (x0+2,wy0,x1-2,wy1)
-        if read_pair:
-            try:
+        try:
+            if read_pair:
                 marks, wind = read_pair(hour_box, wind_box)
-            except ValueError as exc:
-                raise ValueError(f"table column {i+1}: {exc}") from exc
-        else:
-            marks = read(im,hour_box,"~0123456789/")
-        marks = marks.strip("~")
-        if part == 1:
-            end = ((stamp.replace(minute=0) if amd else cycle) + timedelta(hours=i+1))
-            fmt = "%H"
-        else:
-            fmt = "%d/%H"
-            if i:
-                end = data[-1][1] + timedelta(hours=span)
             else:
-                if not re.fullmatch(r"\d{2}/\d{2}", marks):
-                    raise ValueError(f"bad day/hour header: {marks!r}")
-                candidates = [
-                    day.replace(hour=int(marks[3:]))
-                    for delta in range(-31, 32) if int(marks[3:]) < 24
-                    for day in [(stamp + timedelta(days=delta)).replace(minute=0)]
-                    if day.day == int(marks[:2])
-                ]
-                candidates.sort(key=lambda t: abs(t-stamp))
-                if not candidates or (len(candidates)>1 and abs(candidates[0]-stamp)==abs(candidates[1]-stamp)):
-                    raise ValueError("unresolved month rollover")
-                end=candidates[0]
-        check_column_time(marks, end, fmt, i+1, pad_regular_hour=part == 1 and not amd)
-        if read_pair is None:
-            wind = read(im,wind_box,"0123456789/VRB")
-        if not re.fullmatch(r"(?:[0-3]\d\d|VRB)/\d\d",wind):
-            raise ValueError(f"unreadable wind column {i+1}: {wind!r}")
-        if wind.startswith("VRB"):
-            raise ValueError(f"variable wind needs verification, column {i+1}")
-        ws = tuple(map(int,wind.split("/")))
-        if ws[0] > 360 or ws[0] % 10:
-            raise ValueError(f"unexpected direction: {wind!r}")
-        data.append((end-timedelta(hours=span),end,wind))
-    if data[-1][1] <= stamp:
+                marks = read(im,hour_box,"~0123456789/")
+                wind = read(im,wind_box,"0123456789/VRB")
+            columns[i] = (marks.strip("~"), wind)
+        except (ValueError, OSError, subprocess.CalledProcessError) as exc:
+            failures.append(f"table column {i+1}: {exc}")
+    if part == 1:
+        first_end = (stamp.replace(minute=0) if amd else cycle) + timedelta(hours=1)
+        fmt = "%H"
+    else:
+        first_end = part2_first_end(columns, stamp)
+        fmt = "%d/%H"
+    if readings is not None:
+        readings[f"{reader}_layout"] = [amd, first_end.isoformat(), size]
+    if first_end + timedelta(hours=span*(size-1)) <= stamp:
         raise ValueError("chart expires before issue")
-    if amd:
-        data=[(max(start,stamp),end,wind) for start,end,wind in data if end>stamp]
+    data = []
+    variable_intervals = []
+    for i, (marks, wind) in columns.items():
+        end = first_end + timedelta(hours=span*i)
+        try:
+            check_column_time(marks, end, fmt, i+1, pad_regular_hour=regular_part1)
+            if not re.fullmatch(r"(?:[0-3]\d\d|VRB)/\d\d",wind):
+                raise ValueError(f"unreadable wind column {i+1}: {wind!r}")
+            if wind.startswith("VRB"):
+                # The existing numeric WIND/RWY contract cannot represent VRB.
+                # Do not invent a direction and do not discard other columns.
+                variable_intervals.append(end.isoformat())
+                raise ValueError(f"variable wind needs verification, column {i+1}")
+            direction = int(wind.split("/")[0])
+            if direction > 360 or direction % 10:
+                raise ValueError(f"unexpected direction: {wind!r}")
+        except ValueError as exc:
+            failures.append(str(exc))
+            continue
+        if not amd or end > stamp:
+            start = end-timedelta(hours=span)
+            data.append((max(start,stamp) if amd else start,end,wind))
+    if failures and readings is not None:
+        readings[f"{reader}_column_errors"] = failures
+        if variable_intervals:
+            readings[f"{reader}_variable_ends"] = variable_intervals
+    if not data:
+        raise ValueError(failures[0] if failures else "no usable chart columns")
     return stamp,data
 
 
