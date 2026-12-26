@@ -55,7 +55,7 @@ def issue_time(issue, regular_part1):
     return stamp, cycle
 
 
-def part2_first_end(columns, stamp):
+def part2_first_end(columns, stamp, size):
     # Each readable end label independently nominates the same table origin.
     # A single unreadable/misread label must not invalidate the other columns.
     anchors = Counter()
@@ -74,7 +74,16 @@ def part2_first_end(columns, stamp):
     ranked = anchors.most_common(2)
     if not ranked or (len(ranked)>1 and ranked[0][1]==ranked[1][1]):
         raise ValueError("unresolved Part2 column dates")
-    return ranked[0][0]
+    first_end, votes = ranked[0]
+    if size > 1 and votes < 2:
+        raise ValueError("unresolved Part2 column dates")
+    if size == 1:
+        # A genuinely single-column AMD has no second label. Independently
+        # check that its three-hour interval contains the issue time.
+        expected = stamp.replace(hour=stamp.hour//3*3, minute=0) + timedelta(hours=3)
+        if first_end != expected:
+            raise ValueError("unresolved Part2 column dates")
+    return first_end
 
 
 def scan(path, *, document_reader=None, readings=None):
@@ -155,10 +164,11 @@ def scan(path, *, document_reader=None, readings=None):
         first_end = (stamp.replace(minute=0) if amd else cycle) + timedelta(hours=1)
         fmt = "%H"
     else:
-        first_end = part2_first_end(columns, stamp)
+        first_end = part2_first_end(columns, stamp, size)
         fmt = "%d/%H"
     if readings is not None:
         readings[f"{reader}_layout"] = [amd, first_end.isoformat(), size]
+        readings[f"{reader}_issue_time"] = stamp.isoformat()
     if first_end + timedelta(hours=span*(size-1)) <= stamp:
         raise ValueError("chart expires before issue")
     data = []

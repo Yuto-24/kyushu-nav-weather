@@ -76,6 +76,20 @@ class RefreshTest(unittest.TestCase):
                 kept, updated = display["forecasts"]
                 self.assertEqual((kept["wind"],kept["wind_issue_time"]),("32013",previous_issue))
                 self.assertEqual((updated["wind"],updated["wind_issue_time"]),("19002","2026-12-17T23:07:00+00:00"))
+                # Identical/304 responses reuse the acquired partial forecast.
+                # The previously uncovered window does not silently advance.
+                for unchanged_body in (None,png.getvalue()):
+                    parse = Mock(side_effect=AssertionError("unchanged chart must not repeat OCR"))
+                    def unchanged(url,etag):
+                        return ((unchanged_body,etag) if url==image_url("RJFT",1) else (None,etag))
+                    second, retained, next_errors = refresh(
+                        now+timedelta(minutes=20),charts,[surface],
+                        refresh_input=lambda state,instant: refresh_charts(
+                            state,instant,fetch_image=unchanged,parse=parse))
+                    self.assertEqual(second,display)
+                    self.assertEqual(retained,charts)
+                    self.assertEqual(next_errors,{})
+                    parse.assert_not_called()
 
         for clock, day, reason in (("2205",17,"cycle formula"),
                                    ("2307",18,"in future"),("2307",16,"older than accepted")):

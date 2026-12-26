@@ -82,6 +82,13 @@ def parse_image(airport, part, body, *, readings=None):
                         rows = [(start, end, wind) for (start, end), wind in sorted(by_interval.items())]
                 except (ValueError, OSError, CalledProcessError) as error:
                     readings["fallback_error"] = chart_problem(error)
+        if (reader == "tesseract"
+                and readings.get("yomitoku_issue_time") == issue.isoformat()
+                and readings.get("yomitoku_layout") == readings.get("tesseract_layout")):
+            variable = set(readings.get("yomitoku_variable_ends", ()))
+            rows = [(start, end, wind) for start, end, wind in rows if end.isoformat() not in variable]
+            if not rows:
+                raise ValueError("numeric fallback conflicts with variable wind in the same chart")
         if layout := readings.get(f"{reader}_layout"):
             amd, first_end, size = layout
             if amd:

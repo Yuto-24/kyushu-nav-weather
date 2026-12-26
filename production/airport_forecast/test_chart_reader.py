@@ -198,6 +198,65 @@ class ChartReaderTest(unittest.TestCase):
                          [("18/06", "180/06"), ("18/12", "220/04"), ("18/18", "270/06")])
         self.assertEqual(len(readings["yomitoku_column_errors"]), 3)
 
+    def test_single_readable_part2_label_cannot_confirm_its_own_time(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from unittest.mock import Mock
+        from PIL import Image, ImageDraw
+        from .chart_reader import scan
+        im = Image.new("RGB", (1200, 780), "white")
+        for x in (218, 372, 526, 680, 834, 988, 1143):
+            ImageDraw.Draw(im).line((x, 93, x, 106), fill="black")
+        pairs = Mock(side_effect=[("26/09", "180/06")]+[ValueError("missing cell")]*5)
+        document = Mock(return_value=("ISSUED TIME 1705UTC 25 DEC 2026", False, pairs))
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "RJFO_P2.png"
+            im.save(path)
+            with self.assertRaisesRegex(ValueError, "unresolved Part2 column dates"):
+                scan(path, document_reader=document)
+
+    def test_actual_single_column_amd_uses_interval_containing_issue(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from unittest.mock import Mock
+        from PIL import Image, ImageDraw
+        from .chart_reader import scan
+        im = Image.new("RGB", (1200,780),"white")
+        for x in (218,1143):
+            ImageDraw.Draw(im).line((x,93,x,106),fill="black")
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp)/"RJFO_P2.png"
+            im.save(path)
+            document = Mock(return_value=("ISSUED TIME 0428UTC 26 DEC 2026",
+                                          True,Mock(return_value=("26/06","180/06"))))
+            issued, rows = scan(path,document_reader=document)
+            self.assertEqual(rows,[(issued,issued.replace(hour=6,minute=0),"180/06")])
+            for wrong in ("26/05","26/09"):
+                document.return_value = ("ISSUED TIME 0428UTC 26 DEC 2026",
+                                         True,Mock(return_value=(wrong,"180/06")))
+                with self.assertRaisesRegex(ValueError,"unresolved Part2 column dates"):
+                    scan(path,document_reader=document)
+
+    def test_all_variable_primary_cannot_become_numeric_in_same_chart_fallback(self):
+        from io import BytesIO
+        from unittest.mock import Mock, patch
+        from PIL import Image, ImageDraw
+        from .jma_images import parse_image
+        im = Image.new("RGB", (1200, 780), "white")
+        for x in range(218, 1143, 77):
+            ImageDraw.Draw(im).line((x, 93, x, 106), fill="black")
+        out = BytesIO()
+        im.save(out,"PNG")
+        stamp = "ISSUED TIME 2307UTC 25 DEC 2026"
+        pairs = [(f"{i:02}","VRB/03") for i in range(1,13)]
+        legacy = ["RJFO",stamp,"Part1", "01","090/01", *[v for pair in pairs[1:] for v in pair]]
+        with patch.dict("os.environ", {"AIRPORT_YOMITOKU":"true"}), \
+                patch("production.airport_forecast.yomitoku_reader.read_document",
+                      return_value=(stamp,False,Mock(side_effect=pairs))), \
+                patch("production.airport_forecast.chart_reader.read",side_effect=legacy):
+            with self.assertRaisesRegex(ValueError,"variable"):
+                parse_image("RJFO",1,out.getvalue())
+
     def test_partial_reader_fills_only_matching_nonvariable_intervals(self):
         from datetime import timedelta
         from unittest.mock import patch
