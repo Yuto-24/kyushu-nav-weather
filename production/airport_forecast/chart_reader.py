@@ -2,7 +2,6 @@
 import re
 import subprocess
 import sys
-from collections import Counter
 from datetime import datetime, timedelta, timezone
 from io import BytesIO
 from pathlib import Path
@@ -35,7 +34,6 @@ def _tesseract(cropped, whitelist=None):
 
 def check_column_time(marks, end, fmt, column, *, pad_regular_hour=False):
     expected = end.strftime(fmt)
-    # Only the regular Part 1 hourly format has independently known slots.
     # A lost trailing zero from 20 must not be accepted as 02.
     observed = marks.zfill(2) if pad_regular_hour and re.fullmatch(r"[0-9]", marks) else marks
     if observed != expected:
@@ -56,33 +54,21 @@ def issue_time(issue, regular_part1):
 
 
 def part2_first_end(columns, stamp, size):
-    # Each readable end label independently nominates the same table origin.
-    # A single unreadable/misread label must not invalidate the other columns.
-    anchors = Counter()
-    for i, (marks, _) in columns.items():
-        if not re.fullmatch(r"\d{2}/\d{2}", marks) or int(marks[3:]) >= 24:
-            continue
-        candidates = [
-            day.replace(hour=int(marks[3:]))
-            for delta in range(-31, 32)
-            for day in [(stamp + timedelta(days=delta)).replace(minute=0)]
-            if day.day == int(marks[:2])
-        ]
-        candidates.sort(key=lambda t: abs(t-stamp))
-        if candidates and (len(candidates)==1 or abs(candidates[0]-stamp)!=abs(candidates[1]-stamp)):
-            anchors[candidates[0] - timedelta(hours=3*i)] += 1
-    ranked = anchors.most_common(2)
-    if not ranked or (len(ranked)>1 and ranked[0][1]==ranked[1][1]):
-        raise ValueError("unresolved Part2 column dates")
-    first_end, votes = ranked[0]
-    if size > 1 and votes < 2:
-        raise ValueError("unresolved Part2 column dates")
     if size == 1:
-        # A genuinely single-column AMD has no second label. Independently
-        # check that its three-hour interval contains the issue time.
-        expected = stamp.replace(hour=stamp.hour//3*3, minute=0) + timedelta(hours=3)
-        if first_end != expected:
-            raise ValueError("unresolved Part2 column dates")
+        # A single-column AMD covers the interval containing the issue.
+        first_end = stamp.replace(hour=stamp.hour // 3 * 3, minute=0) + timedelta(hours=3)
+    else:
+        # Regular charts arrive in the hour before 00/06/12/18 UTC.
+        # Amendments keep that cycle. Part 2 follows 12 hourly slots.
+        next_hour = (stamp + timedelta(hours=1)).replace(minute=0)
+        cycle = next_hour.replace(hour=next_hour.hour // 6 * 6)
+        first_end = cycle + timedelta(hours=15)
+    matches = sum(
+        marks == (first_end + timedelta(hours=3 * i)).strftime("%d/%H")
+        for i, (marks, _) in columns.items()
+    )
+    if matches < min(size, 2):
+        raise ValueError("unresolved Part2 column dates")
     return first_end
 
 

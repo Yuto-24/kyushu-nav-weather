@@ -188,7 +188,7 @@ class ChartReaderTest(unittest.TestCase):
         pairs = Mock(side_effect=[("??", "180/06"), ("18/06", "180/06"),
                                   ("18/09", "VRB/03"), ("18/12", "220/04"),
                                   ("18/16", "240/08"), ("18/18", "270/06")])
-        document = Mock(return_value=("ISSUED TIME 1705UTC 17 DEC 2026", False, pairs))
+        document = Mock(return_value=("ISSUED TIME 1105UTC 17 DEC 2026", False, pairs))
         with TemporaryDirectory() as tmp:
             path = Path(tmp) / "RJFO_P2.png"
             im.save(path)
@@ -198,7 +198,7 @@ class ChartReaderTest(unittest.TestCase):
                          [("18/06", "180/06"), ("18/12", "220/04"), ("18/18", "270/06")])
         self.assertEqual(len(readings["yomitoku_column_errors"]), 3)
 
-    def test_single_readable_part2_label_cannot_confirm_its_own_time(self):
+    def test_part2_labels_must_match_the_issue_cycle(self):
         from pathlib import Path
         from tempfile import TemporaryDirectory
         from unittest.mock import Mock
@@ -207,13 +207,34 @@ class ChartReaderTest(unittest.TestCase):
         im = Image.new("RGB", (1200, 780), "white")
         for x in (218, 372, 526, 680, 834, 988, 1143):
             ImageDraw.Draw(im).line((x, 93, x, 106), fill="black")
-        pairs = Mock(side_effect=[("26/09", "180/06")]+[ValueError("missing cell")]*5)
+        # RJFO 25 Dec 17:05 UTC: the 18 UTC cycle's Part 2 starts at 06 UTC.
+        pairs = Mock()
         document = Mock(return_value=("ISSUED TIME 1705UTC 25 DEC 2026", False, pairs))
         with TemporaryDirectory() as tmp:
             path = Path(tmp) / "RJFO_P2.png"
             im.save(path)
-            with self.assertRaisesRegex(ValueError, "unresolved Part2 column dates"):
-                scan(path, document_reader=document)
+            for labels in (("26/09",), ("26/12",), ("26/06", "26/09"), ("26/12", "26/15")):
+                pairs.side_effect = ([(label, "180/06") for label in labels]
+                                     + [ValueError("missing cell")] * (6 - len(labels)))
+                with self.subTest(labels=labels), self.assertRaisesRegex(ValueError, "unresolved Part2"):
+                    scan(path, document_reader=document)
+            pairs.side_effect = [("26/09", "290/14"), ("26/12", "280/10")] + [ValueError("missing cell")] * 4
+            _, rows = scan(path, document_reader=document)
+            self.assertEqual([(start.strftime("%d/%H"), end.strftime("%d/%H"), wind)
+                              for start, end, wind in rows],
+                             [("26/06", "26/09", "290/14"), ("26/09", "26/12", "280/10")])
+
+    def test_part2_amd_keeps_the_scheduled_cycle_across_midnight(self):
+        from .chart_reader import part2_first_end
+
+        for issued in (datetime(2026, 12, 31, 23, 30, tzinfo=timezone.utc),
+                       datetime(2027, 1, 1, 1, 44, tzinfo=timezone.utc)):
+            with self.subTest(issued=issued):
+                columns = {1: ("01/18", "240/04"), 5: ("02/06", "250/10")}
+                self.assertEqual(part2_first_end(columns, issued, 6),
+                                 datetime(2027, 1, 1, 15, tzinfo=timezone.utc))
+                with self.assertRaisesRegex(ValueError, "unresolved Part2"):
+                    part2_first_end({1: ("01/21", "240/04"), 5: ("02/09", "250/10")}, issued, 6)
 
     def test_actual_single_column_amd_uses_interval_containing_issue(self):
         from pathlib import Path
