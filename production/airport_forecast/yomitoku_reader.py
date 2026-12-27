@@ -74,19 +74,17 @@ def _line(words, bounds):
 
 def header(words, image, airport, part):
     title = _line(words, (45, 8, 1000, 43))
-    if airport == "RJFG" and re.fullmatch(
-        rf"RJFG\s+AERODROME\s+SEQUENTIAL\s+WEATHER\s+INFORMATION\s+Part\s*{part}"
-        r"\s*\(\s*AUTO\s*\)",
-        title,
-    ):
-        return _line(words, (805, 39, 1165, 65)), False
+    # Airport, part and amendment status identify the chart. The descriptive
+    # English title is not a second data contract.
     match = re.fullmatch(
-        rf"{re.escape(airport)}\s+AERODROME\s+SEQUENTIAL\s+FORECAST\s+Part\s*{part}\s*(\(\s*AMD\s*\))?",
+        rf"{re.escape(airport)}\s+.+?\s+Part\s*{part}\s*(\(\s*(AMD|AUTO)\s*\))?",
         title,
     )
-    if not match:
+    if not match or (match[2] == "AUTO" and airport != "RJFG"):
         raise ValueError(f"unreadable or mismatched chart title: {title!r}")
-    amd = bool(match[1])
+    if match[2] == "AUTO":
+        return _line(words, (805, 39, 1165, 65)), False
+    amd = match[2] == "AMD"
     # The template places the amendment suffix to the right of the Part digit.
     # An OCR that drops the whole suffix must not treat an AMD as a regular chart.
     suffix_ink = image.crop((635, 8, 730, 43)).convert("L").getextrema()[0] < 118

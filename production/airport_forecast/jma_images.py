@@ -3,7 +3,7 @@ import hashlib
 import json
 import os
 from subprocess import CalledProcessError
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from urllib.error import HTTPError, URLError
@@ -48,24 +48,55 @@ def parse_image(airport, part, body, *, readings=None):
         if os.environ.get("AIRPORT_YOMITOKU") == "true":
             from .yomitoku_reader import read_document
             document_reader = read_document
+        # A valid column survives an unrelated OCR failure. The second reader
+        # may fill gaps only when it identifies the same issue and table.
+        readings = readings if readings is not None else {}
+        reader = "yomitoku" if document_reader else "tesseract"
         try:
             issue, rows = scan(path, document_reader=document_reader, readings=readings)
         except ValueError as first_error:
             if document_reader is None:
                 raise
-            # Preserve the existing validated path if the document reader
-            # cannot identify a usable chart. Both paths share the time checks.
             try:
                 issue, rows = scan(path, readings=readings)
+                reader = "tesseract"
             except ValueError as second_error:
                 first = " ".join(f"YomiToku: {first_error}".split())
                 fallback = " ".join(f"; Tesseract: {second_error}".split())
-                # A cycle error including its UTC stamp fits in either half.
-                # Let a longer title use any space the fallback doesn't need.
                 limit = max(MAX_CHART_REASON // 2, MAX_CHART_REASON - len(fallback))
                 if len(first) > limit:
                     first = first[:limit - 1] + "…"
                 raise ValueError(first + fallback) from second_error
+        else:
+            if document_reader is not None and readings.get("yomitoku_column_errors"):
+                try:
+                    other_issue, other_rows = scan(path, readings=readings)
+                    if (other_issue == issue
+                            and readings.get("yomitoku_layout") == readings.get("tesseract_layout")):
+                        # Keep the primary reader's accepted values where both
+                        # readers succeeded; only fill the missing intervals.
+                        variable = set(readings.get("yomitoku_variable_ends", ()))
+                        by_interval = {(start, end): wind for start, end, wind in other_rows
+                                       if end.isoformat() not in variable}
+                        by_interval.update({(start, end): wind for start, end, wind in rows})
+                        rows = [(start, end, wind) for (start, end), wind in sorted(by_interval.items())]
+                except (ValueError, OSError, CalledProcessError) as error:
+                    readings["fallback_error"] = chart_problem(error)
+        if (reader == "tesseract"
+                and readings.get("yomitoku_issue_time") == issue.isoformat()
+                and readings.get("yomitoku_layout") == readings.get("tesseract_layout")):
+            variable = set(readings.get("yomitoku_variable_ends", ()))
+            rows = [(start, end, wind) for start, end, wind in rows if end.isoformat() not in variable]
+            if not rows:
+                raise ValueError("numeric fallback conflicts with variable wind in the same chart")
+        if layout := readings.get(f"{reader}_layout"):
+            amd, first_end, size = layout
+            if amd:
+                span = 1 if part == 1 else 3
+                first = datetime.fromisoformat(first_end)
+                size = sum(first + timedelta(hours=span*i) > issue for i in range(size))
+            if len(rows) < size:
+                readings["unverified_columns"] = size - len(rows)
     periods=[]
     for start,end,w in rows:
         direction,speed = map(int,w.split("/"))
@@ -143,6 +174,7 @@ def apply_charts(out, problems, updates, as_of, *, parse=None, evidence_dir=None
         key = f"{airport}_P{part}"
         old = out.get(key)
         readings = {}
+        accepted_issue = None
         if evidence_dir is not None:
             save_evidence(evidence_dir / f"{key}.png", body)
         try:
@@ -157,13 +189,16 @@ def apply_charts(out, problems, updates, as_of, *, parse=None, evidence_dir=None
             keep_since=as_of.astimezone(JST).replace(hour=0,minute=0,second=0,microsecond=0)
             merged=keep_uncovered(old["periods"] if old else (),periods,keep_since)
             out[key]=dict(sha256=digest,etag=etag,issue_time=issue.isoformat(),periods=merged)
+            accepted_issue = issue.isoformat()
+            if count := readings.get("unverified_columns"):
+                problems[key] = f"partial chart: {count} column(s) unverified"
         except (OSError, URLError, ValueError, CalledProcessError) as error:
             problems[key] = chart_problem(error)
         if evidence_dir is not None:
             save_evidence(evidence_dir / f"{key}.json", json.dumps({
                 "airport": airport, "part": part, "sha256": digest, "as_of": as_of.isoformat(),
                 "readings": readings, "error": problems.get(key),
-                "accepted_issue_time": None if key in problems else out[key]["issue_time"],
+                "accepted_issue_time": accepted_issue,
             }).encode())
     return out, problems
 
